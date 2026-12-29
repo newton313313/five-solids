@@ -1,0 +1,3 @@
+# packed: every byte counts, no line-ending changes
+* text=auto eol=lf
+index.html -text

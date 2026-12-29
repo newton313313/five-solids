@@ -1,0 +1,1 @@
+{ "name": "five-solids", "private": true, "type": "module", "scripts": { "build": "node build.mjs", "test": "node test.mjs" }, "devDependencies": { "esbuild": "0.28.2" } }
