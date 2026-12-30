@@ -1,25 +1,26 @@
 // ============================================================================
-// The picture, all of it by rays: a room is a box and a solid is a few planes, so every
-// ray is exact and there is no mesh and no shadow map.
-//   0 LOOK   what the eye sees, and its concrete
-//   1 TRACE  how much of each light reaches it, from a few rays
-//   2 KEEP   the same place in the last pictures, so that few rays are enough
-//   3 MIX    smooths what is still rough within one flat face, and lights the concrete
-//   4 CALM   smooth edges, from the last pictures again
-//   5 SHOW   the print
+// The picture, all of it by rays: the house is boxes that open into one another (plan.js) and a
+// solid is a few planes, so every ray is exact and there is no mesh and no shadow map.
+//   0 BAKE   the light on the walls: a few more rays for each point of them at every picture, for ever
+//     SMOOTH the same, less rough
+//   1 LOOK   what the eye sees, and its concrete
+//   2 TRACE  how much of each light reaches it, from a few rays
+//   3 KEEP   the same place in the last pictures, so that few rays are enough
+//   4 MIX    smooths what is still rough within one flat face, and lights the concrete
+//   5 CALM   smooth edges, from the last pictures again
+//   6 SHOW   the print
 // The concrete is that of atelier/kit/shaders.js.
+// Faces: 0 –x, 1 x, 2 floor, 3 ceiling, 4 –z, 5 z. What is seen: 32… solids, 192… 礫燈, 250 sky,
+// 251 lamps, 252 pipe, 256 + cell · 8 + face the house, 512 + step · 8 + face the stairs.
 // ============================================================================
+import { STAIRS, SKY, SHUTTER, DOOR, TILES, CORNER, LANDING } from './plan.js';
+const n = (x) => { const t = x.toFixed(4); return t; };
 export const HEAD = /*glsl*/`#version 300 es
 precision highp float; precision highp int;
-uniform vec4 R;                 // the room: half width, height, back, front
-uniform vec4 G;                 // the window: middle y, z, half height, half width
 uniform vec3 E; uniform mat3 B; // eye; right, up, forward
 uniform vec4 V;                 // width, height, zoom x, zoom y
 uniform vec4 J;                 // shift in the pixel x, y; number of this picture; rays a light
-#define W R.x
-#define HI R.y
-#define ZB R.z
-#define ZF R.w
+bool lit(float id) { return id > 249.5 && id < 251.5; }          // shines by itself
 float one(float id) { return id > 191. && id < 250. ? 192. : id; } // all of 礫燈 is one thing
 vec3 dir(vec2 c) { return normalize(B * vec3((c / V.xy * 2. - 1.) / V.zw, 1)); }
 `;
@@ -29,9 +30,10 @@ uniform vec4 O[5];              // place, radius
 uniform mat3 X[5];              // turned by
 uniform float S0;                // how much lighter the solids are
 uniform vec3 K, A0;             // towards the sun; colour of the concrete
-uniform vec4 L[3];              // light that is not the sun's: sky, wall, – ; w: softness of the sun, –, –
-uniform vec4 U[8]; uniform vec3 UN[8]; uniform vec3 UC; // where the sun falls: place and strength, which way it looks; colour
-uniform float PX;               // the pipe
+uniform vec3 SK, SC;            // the sky; the sun
+uniform vec4 SF;                // softness of the sun, how much more it gives to the rooms, light from under the horizon, least light
+uniform vec2 PX;                // the pipe
+uniform highp sampler2D PL, LM; // the plan; the light on the walls
 const int AT[6] = int[](0, 4, 10, 18, 30, 50);
 float hash(vec3 p) { p = fract(p * vec3(.1031, .1130, .0973)); p += dot(p, p.yzx + 33.33); return fract((p.x + p.y) * p.z); }
 float noise(vec2 p) {
@@ -47,20 +49,81 @@ float solid(int i, vec3 o, vec3 d, out int k) {
   for (int j = AT[i]; j < AT[i + 1]; j++) { float a = dot(P[j].xyz, d), s = P[j].w - dot(P[j].xyz, c), t = s / a; if (a < 0.) { if (t > n) { n = t; k = j; } } else f = min(f, t); if (n > f) return 1e9; }
   return n > 0. ? n : 1e9;
 }
-float pipe(vec3 o, vec3 d, float r) { vec2 c = o.xz - vec2(PX, ZB + .055), e = d.xz; float a = dot(e, e), b = dot(c, e), q = b * b - a * (dot(c, c) - r * r); if (q < 0.) return 1e9; float t = (-b - sqrt(q)) / a; return t > 0. ? t : 1e9; }
+float pipe(vec3 o, vec3 d, float r) { vec2 c = o.xz - PX, e = d.xz; float a = dot(e, e), b = dot(c, e), q = b * b - a * (dot(c, c) - r * r); if (q < 0.) return 1e9; float t = (-b - sqrt(q)) / a; return t > 0. ? t : 1e9; }
 // 礫燈: tapered rods, melted together
 uniform vec4 Q[48]; uniform vec4 C;  // the rods, end by end; a ball round them all
 float seg(vec3 p, int i, out float h, out vec3 o) { vec4 a = Q[2 * i], b = Q[2 * i + 1]; vec3 e = b.xyz - a.xyz; o = p - a.xyz; h = clamp(dot(o, e) / dot(e, e), 0., 1.); o -= e * h; return length(o) - mix(a.w, b.w, h); }
 // how near a ray comes to a rod: exact for a rod of even thickness, and needs no steps
 float miss(vec3 o, vec3 d, int i, float far) { vec4 a = Q[2 * i], b = Q[2 * i + 1]; vec3 e = b.xyz - a.xyz, w = o - a.xyz; float B = dot(d, e), c = dot(e, e), D = dot(d, w), F = dot(e, w), h = clamp((F - B * D) / max(c - B * B, 1e-9), 0., 1.), t = clamp(B * h - D, 0., far); h = clamp((F + t * B) / c, 0., 1.); return length(w + d * t - e * h) - mix(a.w, b.w, h); }
 bool ball(vec3 o, vec3 d, out float t0, out float t1) { vec3 c = o - C.xyz; float b = dot(c, d), q = b * b - dot(c, c) + C.w * C.w; if (q < 0.) return false; q = sqrt(q); t0 = max(-b - q, 0.); t1 = -b + q; return t1 > 0.; }
-// is anything between o and o + d * t?
-bool hidden(vec3 o, vec3 d, float t) { int k; for (int i = 0; i < 5; i++) if (solid(i, o, d, k) < t) return true; float a, b; if (ball(o, d, a, b) && a < t) for (int i = 0; i < 18; i++) if (miss(o, d, i, t) < -.0015) return true; return false; }
+// is one of the bodies between o and o + d * t?
+bool things(vec3 o, vec3 d, float t) { int k; for (int i = 0; i < 5; i++) if (solid(i, o, d, k) < t) return true; float a, b; if (ball(o, d, a, b) && a < t) for (int i = 0; i < 18; i++) if (miss(o, d, i, t) < -.0015) return true; return false; }
+// ---------------------------------------------------------------- the house
+vec4 pl(int i, int row) { return texelFetch(PL, ivec2(i, row), 0); }
+float steps(vec3 o, vec3 d, float far, inout int k) {
+  float best = far; for (int i = 0; i < 17; i++) {
+    vec3 a = (pl(3 * i, 3).xyz - o) / d, b = (pl(3 * i + 1, 3).xyz - o) / d, m = min(a, b); float n = max(m.x, max(m.y, m.z)); int f = n == m.x ? 0 : n == m.y ? 1 : 2; f = 2 * f + int(d[f] < 0.); m = max(a, b); float z = min(m.x, min(m.y, m.z)); if (n > z || z < 0. || n > best) continue;
+    vec4 w = pl(3 * i + 2, 3); if (w.x != 0. || w.y != 0.) for (int j = 0; j < 2; j++) { vec2 q = j == 0 ? w.xy : w.zw; float e = dot(q, d.xz), t = -dot(q, o.xz - vec2(${n(CORNER[0])}, ${n(CORNER[1])})) / e; if (e < 0.) { if (t > n) { n = t; f = 6 + j; } } else z = min(z, t); }
+    if (n > 0. && n < z && n < best) { best = n; k = i * 8 + f; } }
+  return best;
+}
+// from o in cell c along d, not further than far. c: the cell where it ends; k: the face there, 8… the stairs, –1 the sky, –2 nothing yet
+float walls(vec3 o, vec3 d, float far, inout int c, out int k) {
+  k = -2; d += vec3(equal(d, vec3(0))) * 1e-7;
+  for (int i = 0; i < 26; i++) {
+    vec4 lo = pl(2 * c, 0), hi = pl(2 * c + 1, 0); vec3 e = max((mix(lo.xyz, hi.xyz, step(0., d)) - o) / d, 0.); float t = min(e.x, min(e.y, e.z)); int a = t == e.x ? 0 : t == e.y ? 1 : 2, f = 2 * a + int(d[a] > 0.), n = -1;
+    if (c == ${STAIRS}) { float m = min(t, far); int j = 0; float z = steps(o, d, m, j); if (z < m) { k = 8 + j; return z; } }
+    if (t >= far) return far;
+    vec3 p = o + d * t; vec2 q = a == 0 ? p.zy : p.xy; int j = int(lo.w), z = j + int(hi.w);
+    if (a != 1) for (; j < z; j++) { vec4 r = pl(2 * j, 1); if (int(r.x) != f) continue; vec4 w = pl(2 * j + 1, 1); if (q.x > w.x && q.y > w.y && q.x < w.z && q.y < w.w) { n = int(r.y); break; } }
+    if (n < 0) { k = f; return t; } if (n == ${SKY}) { k = -1; return t; } c = n;
+  }
+  return far;
+}
+vec3 sky(vec3 d) { return SK * mix(SF.z, 1., smoothstep(-.3, .3, d.y)); }
+// which way a face of the house looks
+vec3 facing(int id) { vec3 v = vec3(0); if (id > 511) { int k = (id - 512) % 8; if (k > 5) { vec4 w = pl(3 * ((id - 512) / 8) + 2, 3); return k == 6 ? vec3(w.x, 0, w.y) : vec3(w.z, 0, w.w); } v[k >> 1] = (k & 1) == 1 ? 1. : -1.; } else { int k = (id - 256) % 8; v[k >> 1] = (k & 1) == 1 ? -1. : 1.; } return v; }
+// the light on face k of cell c at p; what is seen through a hole counts only where there is no wall
+vec3 light(int c, int k, vec3 p) {
+  vec3 lo = pl(2 * c, 0).xyz, q = (p - lo) / (pl(2 * c + 1, 0).xyz - lo); vec4 r = pl(c * 6 + k, 2); vec2 x = r.xy + clamp(k < 2 ? q.zy : k < 4 ? q.xz : q.xy, 0., 1.) * (r.zw - 1.), i = min(floor(x), r.xy + r.zw - 2.), f = x - i; vec4 s = vec4(0);
+  for (int j = 0; j < 4; j++) { ivec2 e = ivec2(j & 1, j >> 1); vec4 a = texelFetch(LM, ivec2(i) + e, 0); vec2 w = mix(1. - f, f, vec2(e)); s += vec4(a.rgb, 1) * a.a * (w.x * w.y + 1e-5); } return s.rgb / max(s.a, 1e-12);
+}
+#define BRIGHT .27 // how much light a wall gives back
+// the light at p in the open, on something that looks to n, from the walls it faces
+vec3 loose(vec3 p, vec3 n, int c) { vec3 s = vec3(0); for (int a = 0; a < 3; a++) s += n[a] * n[a] * light(c, 2 * a + int(n[a] > 0.), p); return s * BRIGHT; }
+// straight from the windows of cell c: for the flat face g and for the true shape q; f: a number that picks one of them, to: a point in it
+void panes(int c, vec3 p, vec3 g, vec3 q, float f, vec2 z, out float a, out float b, out vec3 to) {
+  vec4 r = pl(c, 5); int i = int(r.x), m = i + int(r.y); float all = 0., s[4]; a = b = 0.; to = p; for (int j = i; j < m; j++) {
+    vec4 w = pl(2 * j, 4), h = pl(2 * j + 1, 4); float u = 0., v = 0.; int k = int(w.w); for (int e = 0; e < 4; e++) { vec2 o = vec2(e & 1, e >> 1) - .5; vec3 l = w.xyz + h.xyz * o.xyx - p; float d = dot(l, l), x = max((k & 1) == 1 ? l[k >> 1] : -l[k >> 1], 0.) / (d * max(d, .02)) * h.y * (h.x + h.z) * mix(SF.z, 1., smoothstep(-.3, .3, l.y / sqrt(d))); u += x * max(dot(g, l), 0.); v += x * max(dot(q, l), 0.); }
+    s[j - i] = u; a += u; b += v; }
+  f *= a; for (int j = i; j < m; j++) { f -= s[j - i]; if (f <= 0. || j == m - 1) { to = pl(2 * j, 4).xyz + pl(2 * j + 1, 4).xyz * z.xyx; break; } }
+}
+// does the sun, seen in direction d, reach p in cell c?
+bool sunny(vec3 p, vec3 d, int c) { int k; if (things(p, d, 40.)) return false; walls(p, d, 40., c, k); return k == -1; }
 `;
+export const BAKE = HEAD + SOLIDS + /*glsl*/`
+uniform highp sampler2D AT0, H0; uniform float N; out vec4 o; // where each point is; what is known; how many pictures to remember
+float seed; float rnd() { seed += 1.; return fract(hash(vec3(gl_FragCoord.xy, seed)) + J.z * .61803399 + hash(vec3(seed, J.z, 3.))); }
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy); vec4 m = texelFetch(AT0, at, 0), h = texelFetch(H0, at, 0); if (m.w == 0. || m.w < -900.) { o = vec4(0); return; } seed = 0.;
+  int i = int(abs(m.w)) - 1, c = i / 8, k; vec3 p = m.xyz, n = facing(256 + i), e = vec3(0); bool wall = m.w > 0.; if (!wall) n = -n; vec3 x = normalize(cross(n, abs(n.y) < .8 ? vec3(0, 1, 0) : vec3(1, 0, 0))), y = cross(n, x);
+  if (wall) for (int j = 0; j < 3; j++) { float a, b; vec3 to; panes(c, p, n, n, rnd(), vec2(rnd(), rnd()) * 2. - 1., a, b, to); if (a > 1e-6) { vec3 l = to - p; int z = c; walls(p, normalize(l), 40., z, k); if (k == -1) e += SK * a / 3.; } }
+  for (int j = 0; j < 10; j++) {
+    float r = rnd(), f = rnd() * 6.2832; vec3 l = normalize(n * sqrt(1. - r) + (x * cos(f) + y * sin(f)) * sqrt(r)), a = vec3(0); int z = c; float t = walls(p, l, 60., z, k); vec3 q = p + l * t, g;
+    if (k == -1) { if (!wall || int(pl(z, 5).z) != c) a = sky(l); }
+    else if (k >= 0) { int id = k > 7 ? 504 + k : 256 + z * 8 + k; g = facing(id); a = k > 7 ? loose(q, g, z) * .8 : light(z, k, q); q += g * .002; if (dot(g, K) > 0. && sunny(q, K, z)) a += SC * SF.y * dot(g, K); a *= BRIGHT / 3.1416; }
+    e += min(a, 6.) * 3.1416 / 10.;
+  }
+  e = e * (wall ? 1. : 1. / BRIGHT) + SF.w * vec3(.86, .95, 1.02); float s = min(h.a + 1., N); o = vec4(mix(h.rgb, e, 1. / s), s);
+}`;
+export const SMOOTH = /*glsl*/`#version 300 es
+precision highp float; precision highp int; uniform highp sampler2D AT0, H0; out vec4 o;
+void main() { ivec2 at = ivec2(gl_FragCoord.xy), z = textureSize(AT0, 0) - 1; float m = texelFetch(AT0, at, 0).w; vec4 s = vec4(0); for (int y = -2; y < 3; y++) for (int x = -2; x < 3; x++) { ivec2 e = clamp(at + ivec2(x, y), ivec2(0), z); if (texelFetch(AT0, e, 0).w != m) continue; float w = float((3 - abs(x)) * (3 - abs(y))); s += vec4(texelFetch(H0, e, 0).rgb, 1) * w; } o = vec4(s.rgb / s.a, m > 0. ? 1. : .0001); }`;
 export const LOOK = HEAD + SOLIDS + /*glsl*/`
 layout(location = 0) out vec4 o0; // the true way the surface looks; how damp
-layout(location = 1) out vec4 o1; // –; distance; which face
-layout(location = 2) out vec4 o2; // colour; how open the corner is
+layout(location = 1) out vec4 o1; // cell; distance; which face
+layout(location = 2) out vec4 o2; // colour
+uniform float CE; // the cell the eye is in
 float ridge(vec2 q, float w) { return smoothstep(w, 0., abs(fbm(q) - .5)); }
 
 // board-marked concrete: height in mm of a wall at q metres (x along, y up), and its tone
@@ -135,91 +198,80 @@ vec3 skin(vec3 p, vec3 d, inout vec3 n, out float gloss) {
 void main() {
   vec3 d = dir(gl_FragCoord.xy + J.xy), n; int id = 0, k; float t = 1e9, gloss = .06;
   for (int i = 0; i < 5; i++) { float s = solid(i, E, d, k); if (s < t) { t = s; id = 32 * (i + 1) + k - AT[i]; } }
-  // the room, from inside
-  vec3 a = (vec3(d.x < 0. ? -W : W, d.y < 0. ? 0. : HI, d.z < 0. ? ZB : ZF) - E) / d; float s = min(a.x, min(a.y, a.z));
-  if (s < t) { t = s; n = s == a.x ? vec3(-sign(d.x), 0., 0.) : s == a.y ? vec3(0., -sign(d.y), 0.) : vec3(0., 0., -sign(d.z)); id = s == a.x ? d.x < 0. ? 1 : 2 : s == a.y ? d.y < 0. ? 3 : 4 : 5; }
-  s = pipe(E, d, .021); { float y = E.y + d.y * s; y = min(abs(y - .42), min(abs(y - 1.75), abs(y - 3.1))); if (y < .1) { float r = pipe(E, d, .028), z = E.y + d.y * r; if (min(abs(z - .42), min(abs(z - 1.75), abs(z - 3.1))) < .016) s = r; } }
-  if (s < t) { t = s; id = 6; }
+  int c0 = int(CE), side; float s = walls(E, d, t, c0, side); if (side != -2) { t = s; id = side == -1 ? 250 : side > 7 ? 504 + side : 256 + c0 * 8 + side; if (side >= 0) n = facing(id); }
+  s = pipe(E, d, .021); { float y = E.y + d.y * s; y = min(abs(y - .42), abs(y - 1.75)); if (y < .1) { float r = pipe(E, d, .028), z = E.y + d.y * r; if (min(abs(z - .42), abs(z - 1.75)) < .016) s = r; } }
+  if (s < t) { t = s; id = 252; }
   s = pet(E, d, t); if (s < t) { t = s; id = 192; }
-  vec3 p = E + d * t, c = vec3(0); float ao = 1.;
-  if (id == 1 && max(abs(p.y - G.x) - G.z, abs(p.z - G.y) - G.w) < 0.) { // into the window: its cheeks, or the sky
-    vec2 e = (sign(d.yz) * G.zw + G.xy - p.yz) / d.yz; float c = min(e.x, e.y), x = c * -d.x;
-    o0 = vec4(0); o1 = vec4(0, t, 250, 0); o2 = vec4(x < .3 ? vec3(.30, .34, .38) * 2.2 * (.4 + x / .3) : L[0].rgb, 0); return;
-  }
+  vec3 p = E + d * t, c = vec3(0); if (id < 250) { c0 = int(CE); walls(E, d, t, c0, side); }
+  if (id == 250) { o0 = vec4(0); o1 = vec4(0, t, 250, 0); o2 = vec4(sky(d), 0); return; }
   if (id == 192) {
     vec2 e = vec2(1, -1) * .0008; n = normalize(e.xyy * shape(p + e.xyy) + e.yyx * shape(p + e.yyx) + e.yxy * shape(p + e.yxy) + e.xxx * shape(p + e.xxx)); shape(p); c = skin(p, d, n, gloss); id += part;
     if (gloss < 0.) { o0 = vec4(0); o1 = vec4(0, t, 251, 0); o2 = vec4(c, 0); return; }
-  } else if (id == 6) {
-    n = normalize(vec3(p.x - PX, 0, p.z - ZB - .055)); float r = fbm(p.xy * 22. + p.z * 30. + 3.), k = smoothstep(.35, .6, r);
+  } else if (id == 252) {
+    n = normalize(vec3(p.x - PX.x, 0, p.z - PX.y)); float r = fbm(p.xy * 22. + p.z * 30. + 3.), k = smoothstep(.35, .6, r);
     c = mix(vec3(.085, .080, .076), mix(vec3(.20, .072, .026), vec3(.075, .032, .018), fbm(p.xy * 90.)), k); n = normalize(n + (vec3(r, noise(p.yy * 300.), noise(p.xy * 210.)) - .5) * .5 * k);
   } else {
-    bool wall = id < 6; vec3 u, v, m = n, l = p; vec2 q; float g = 1.; int i = id / 32 - 1, f = 0;
+    bool wall = id > 255; vec3 u, v, m = n, l = p; vec2 q; float g = 1.; int i = id / 32 - 1, f = 0;
     if (wall) {
-      vec3 e = vec3(W - abs(p.x), min(p.y, HI - p.y), min(p.z - ZB, ZF - p.z)), k = 1. - .30 * exp(-e / .16) - .22 * exp(-e / .7);
-      ao = (abs(n.x) > .5 ? 1. : k.x) * (abs(n.y) > .5 ? 1. : k.y) * (abs(n.z) > .5 ? 1. : k.z);
-      g = abs(n.y); q = abs(n.x) > .5 ? p.zy + vec2(3, 0) : g > .5 ? p.xz + 5.3 : p.xy + vec2(.42, 0); u = abs(n.x) > .5 ? vec3(0, 0, 1) : vec3(1, 0, 0); v = g > .5 ? vec3(0, 0, 1) : vec3(0, 1, 0);
+      g = abs(n.y); u = g > .5 ? vec3(1, 0, 0) : abs(n.x) > .5 ? vec3(0, 0, 1) : abs(n.z) > .5 ? vec3(1, 0, 0) : vec3(n.z, 0, -n.x); q = g > .5 ? p.xz + 5.3 : vec2(dot(p, u), p.y) + (abs(n.x) > .5 ? vec2(3.22, 0) : vec2(.42, 0)) + (id > 511 ? 7.7 : 0.); v = g > .5 ? vec3(0, 0, 1) : vec3(0, 1, 0);
     } else { // a face of a solid: the concrete lies in its plane
       f = AT[i] + id % 32; l = (p - O[i].xyz) * X[i]; m = P[f].xyz; u = normalize(cross(m, abs(m.y) < .8 ? vec3(0, 1, 0) : vec3(1, 0, 0))); v = cross(m, u); q = vec2(dot(l, u), dot(l, v)) + vec2(float(f) * 1.24 + .62, float(i) * 2.02 + 1.01);
     }
     vec3 b = m; float near = 1.;
     if (!wall) { vec2 z = q; float wear = noise(z * 45.) * .6 + noise(z * 160.) * .4; // worn edges
       for (int j = AT[i]; j < AT[i + 1]; j++) if (j != f) { float x = P[j].w - dot(P[j].xyz, l), y = smoothstep(.0045 + .011 * wear * wear, 0., x / sqrt(max(1. - pow(dot(m, P[j].xyz), 2.), .01))); b += P[j].xyz * y * .7; near = min(near, 1. - y); } }
+    int kind = 0; // 1 the shutter of the garage, 2 the front door: both of steel
+    if (id == 260 && p.y < ${n(SHUTTER[2])} && p.x > ${n(SHUTTER[0])} && p.x < ${n(SHUTTER[1])}) kind = 1; if (id == 304 && p.y < ${n(DOOR[2])} && p.z > ${n(DOOR[0])} && p.z < ${n(DOOR[1])}) kind = 2;
+    if (kind > 0) {
+      float y = kind == 1 ? fract(p.y / .095) : 0., r = fbm(q * vec2(3., 26.)), k = kind == 1 ? smoothstep(.52, .70, fbm(q * vec2(4., 1.3) + 3.)) * smoothstep(1.1, .0, p.y) : 0.; n = normalize(n + vec3(0, kind == 1 ? .75 * cos(y * 6.2832) : 0., 0) + (r - .5) * .06);
+      c = mix(vec3(.15, .165, .17), vec3(.052, .060, .064), kind == 1 ? 0. : 1.) * (.75 + .5 * r) * (kind == 1 ? 1. - .65 * smoothstep(.12, .0, min(y, 1. - y)) : 1.); c = mix(c, vec3(.16, .066, .028), .7 * k); gloss = .12;
+      if (kind == 2) { vec2 e = vec2(min(p.z - ${n(DOOR[0])}, ${n(DOOR[1])} - p.z), ${n(DOOR[2])} - p.y); c *= .35 + .65 * smoothstep(.0, .012, min(e.x, e.y)); float h = length(max(abs(p.zy - vec2(${n(DOOR[1] - .09)}, 1.02)) - vec2(.008, .11), 0.)); c = mix(c, vec3(.42, .40, .36), smoothstep(.014, .010, h)); }
+    } else {
     n = normalize(b); c = A0 * rough(q, u, v, g, n);
     if (wall) {
       // water that ran down from the top, damp that rose from the floor, dust on the ground
-      float run = smoothstep(.50, .78, fbm(vec2(q.x * 5.5, q.y * .35 + 2.))) * smoothstep(-.2, 2.6, p.y - 2. * noise(vec2(q.x * 1.8, 1))) * (1. - g);
-      float damp = smoothstep(.55, .0, p.y - .55 * fbm(vec2(q.x * 2.3, 4))) * (1. - g);
-      if (id == 3) { damp = smoothstep(.54, .66, fbm(q * .9 + 1.7)) * .75; float d = fbm(q * 5.) * smoothstep(.9, .0, min(W - abs(p.x), min(p.z - ZB, ZF - p.z))); c = mix(c, A0 * vec3(1.2, 1.15, 1.096), min((d * .8 + .12 * noise(q * 60.)), 1.)); }
+      vec3 lo = pl(2 * c0, 0).xyz, hi = pl(2 * c0 + 1, 0).xyz, e = min(p - lo, hi - p); bool house = id < 512;
+      float run = house ? smoothstep(.50, .78, fbm(vec2(q.x * 5.5, q.y * .35 + 2.))) * smoothstep(-.2, 2., p.y - hi.y + 2.3 - 1.6 * noise(vec2(q.x * 1.8, 1))) * (1. - g) : 0.;
+      float damp = house ? smoothstep(.45, .0, p.y - .50 * fbm(vec2(q.x * 2.3, 4))) * (1. - g) : 0.;
+      if (house && n.y > .5) { damp = smoothstep(.54, .66, fbm(q * .9 + 1.7)) * .7; float d = fbm(q * 5.) * smoothstep(.7, .0, min(e.x, e.z)); c = mix(c, A0 * vec3(1.2, 1.15, 1.096), min(d * .7 + .10 * noise(q * 60.), 1.));
+        if (c0 == 6 && p.x < ${n(TILES)}) { vec2 z = abs(fract((p.xz - lo.xz) / .35) - .5); vec2 w = floor((p.xz - lo.xz) / .35); c = A0 * vec3(.62, .66, .70) * (.8 + .4 * hash(vec3(w, 8))) * (.85 + .3 * fbm(q * 30.)) * mix(.35, 1., smoothstep(.492, .478, max(z.x, z.y))); damp = .55; } }
+      if (id > 511) c *= mix(1.15, 1., smoothstep(.0, .012, g > .5 ? 1. : fract(p.y / .175 + .0001) * .175)); // the edge of a step is worn
       c *= 1. - .42 * run; c *= 1. - .40 * damp; gloss += .22 * damp; c = mix(c, c * vec3(1.04, 1., .90), run);
-    } else { n = X[i] * n; c *= S0 * mix(1.12, 1., near); }
+    } else { n = X[i] * n; c *= S0 * mix(1.12, 1., near); } }
   }
-  o0 = vec4(n, gloss); o1 = vec4(0, t, id, 0); o2 = vec4(c, ao);
+  o0 = vec4(n, gloss); o1 = vec4(c0, t, id, 0); o2 = vec4(c, 1);
 }`;
 export const TRACE = HEAD + SOLIDS + /*glsl*/`
 uniform highp sampler2D T0, T1, T2; // what LOOK saw
 layout(location = 0) out vec4 o0; // light that is not the sun's; the sun, not hidden
 layout(location = 1) out vec4 o1; // dust in the air; distance; which face
 layout(location = 2) out vec4 o2; // colour; how the sun meets the surface
-uniform vec4 LA[2]; uniform vec3 LC; // its lamps: place, strength; colour
+uniform float CE; uniform vec4 LA[2]; uniform vec3 LC; // its lamps: place, strength; colour
 // even numbers for this pixel and this picture
 float seed; float rnd() { seed += 1.; return fract(hash(vec3(gl_FragCoord.xy, seed)) + J.z * .61803399); }
-// how much of the sun's disc is seen from q through the window
-float window(vec3 q) {
-  float t = (-W - q.x) / K.x, a = 1.; if (t < 0.) return 0.;
-  for (int i = 0; i < 2; i++) { vec2 h = abs(q.yz + K.yz * t - G.xy) - G.zw; float r = L[0].w * t; vec2 s = smoothstep(vec2(r), vec2(-r), h); a = min(a, s.x * s.y); t -= .3 / K.x; }
-  return a;
-}
-// light from place i of where the sun falls
-float from(int i, vec3 p, vec3 n) { vec3 l = U[i].xyz - p; float r = dot(l, l); return max(-dot(UN[i], l), 0.) * max(dot(n, l), 0.) / (r * max(r, .12)) * U[i].w; }
 void main() {
-  ivec2 at = ivec2(gl_FragCoord.xy); vec4 a0 = texelFetch(T0, at, 0), a1 = texelFetch(T1, at, 0), a2 = texelFetch(T2, at, 0); int id = int(a1.z); float t = a1.y, gloss = a0.w, ao = a2.w;
-  if (id > 249) { o0 = a0; o1 = a1; o2 = a2; return; }
-  seed = 0.; vec3 d = dir(gl_FragCoord.xy + J.xy), p = E + d * t, q = a0.xyz, alb = a2.rgb, g;
-  if (id < 6) g = id == 1 ? vec3(1, 0, 0) : id == 2 ? vec3(-1, 0, 0) : id == 3 ? vec3(0, 1, 0) : id == 4 ? vec3(0, -1, 0) : vec3(0, 0, d.z < 0. ? 1 : -1); else if (id == 6) g = normalize(vec3(p.x - PX, 0, p.z - ZB - .055)); else if (id > 191) g = q; else { int i = id / 32 - 1; g = X[i] * P[AT[i] + id % 32].xyz; }
-  p += g * (id > 191 ? .002 : .0006);
-  // light that is not the sun's, first as if nothing were in its way, for the flat face and for its true shape
-  float area = 4. * G.z * G.w, sk = 0., sq = 0., un = 0., uq = 0.;
-  for (int i = 0; i < 4; i++) { vec3 l = vec3(-W, G.xy + (vec2(i & 1, i >> 1) - .5) * G.zw) - p; float r = dot(l, l), c = max(-l.x, 0.) / (r * r) * area / 4.; sk += c * max(dot(g, l), 0.); sq += c * max(dot(q, l), 0.); }
-  for (int i = 0; i < 8; i++) { un += from(i, p, g); uq += from(i, p, q); }
-  float sun = max(dot(q, K), 0.) * window(p); if (dot(g, K) <= 0.) sun = 0.;
+  ivec2 at = ivec2(gl_FragCoord.xy); vec4 a0 = texelFetch(T0, at, 0), a1 = texelFetch(T1, at, 0), a2 = texelFetch(T2, at, 0); int id = int(a1.z), cell = int(a1.x), k; float t = a1.y, gloss = a0.w;
+  seed = 0.; vec3 d = dir(gl_FragCoord.xy + J.xy), p = E + d * t, q = a0.xyz, alb = a2.rgb, g; float air = 0., N = J.w;
+  vec3 x = normalize(cross(K, vec3(0, 1, 0))), y = cross(K, x);
+  #define SUN(p, c) sunny(p, normalize(K + SF.x * sqrt(rnd()) * (x * cos(f = rnd() * 6.2832) + y * sin(f))), c)
+  float f; { float far = min(t, 9.); for (float i = 0.; i < 2.; i++) { float r = far * (i + rnd()) / 2.; vec3 z = E + d * r; int c = int(CE); walls(E, d, r, c, k); if (SUN(z, c)) air += (.55 + .9 * fbm(z.xy * 1.6 + z.z * 1.1)) * far / 2.; } } // dust, where the sun gets to
+  if (lit(a1.z)) { o0 = a0; o1 = vec4(air, t, id, 0); o2 = a2; return; }
+  bool house = id > 255 && id < 512; if (id > 255) g = facing(id); else if (id == 252) g = normalize(vec3(p.x - PX.x, 0, p.z - PX.y)); else if (id > 191) g = q; else { int i = id / 32 - 1; g = X[i] * P[AT[i] + id % 32].xyz; }
+  p += g * (id > 191 && id < 250 ? .002 : .0008);
+  // all but the sun: first as if none of the bodies were there
+  float sk, sq, hs = 0., ha = 0., vis = 0.; vec3 to, tx = normalize(cross(g, abs(g.y) < .8 ? vec3(0, 1, 0) : vec3(1, 0, 0))), ty = cross(g, tx), all = house ? light(cell, (id - 256) % 8, p) : loose(p, g, cell);
   // then what is hidden
-  float hs = 0., hu = 0., ha = 0., vis = 1., N = J.w; vec3 x = normalize(cross(K, vec3(0, 1, 0))), y = cross(K, x), tx = normalize(cross(g, abs(g.y) < .8 ? vec3(0, 1, 0) : vec3(1, 0, 0))), ty = cross(g, tx);
   for (float i = 0.; i < N; i++) {
-    if (sk > 1e-5) { vec3 l = vec3(-W, G.xy + (vec2(rnd(), rnd()) * 2. - 1.) * G.zw) - p; hs += float(!hidden(p, normalize(l), length(l))); }
-    float c = rnd() * un; int j = 0; for (int i = 0; i < 7; i++) { c -= from(i, p, g); if (c < 0.) break; j++; }
-    if (un > 1e-5) { vec3 l = U[j].xyz - p; float r = length(l); hu += float(!hidden(p, l / r, r - .02)); }
-    float z = rnd(), f = rnd() * 6.2832; vec3 l = normalize(g * sqrt(1. - z) + (tx * cos(f) + ty * sin(f)) * sqrt(z)); ha += hidden(p, l, 1.6) ? .22 : 1.;
+    panes(cell, p, g, q, rnd(), vec2(rnd(), rnd()) * 2. - 1., sk, sq, to); if (sk > 1e-5) { vec3 l = to - p; float r = length(l); int c = cell; bool no = things(p, l / r, r); if (!no && !house) { walls(p, l / r, r - .01, c, k); no = k > 7; } hs += float(!no); }
+    float z = rnd(), f = rnd() * 6.2832; vec3 l = normalize(g * sqrt(1. - z) + (tx * cos(f) + ty * sin(f)) * sqrt(z)); bool no = things(p, l, 1.6); if (!no && id > 511) { int c = cell; walls(p, l, .9, c, k); no = k > 7; } ha += no ? .22 : 1.;
   }
-  if (sun > 0.) { vis = 0.; for (float i = 0.; i < N + 1.; i++) { float r = sqrt(rnd()) * L[0].w, f = rnd() * 6.2832; vis += float(!hidden(p, normalize(K + x * r * cos(f) + y * r * sin(f)), 99.)); } vis /= N + 1.; }
-  // damp concrete mirrors the window a little when seen flat on
-  float amb = L[1].x, up = (sq * L[1].y + uq * L[1].z + amb) / (sk * L[1].y + un * L[1].z + amb); vec3 r = reflect(d, normalize(mix(g, q, .35)));
-  if (gloss > .1 && r.x < 0.) { vec2 h = abs(p.yz + r.yz * (-W - p.x) / r.x - G.xy) - G.zw; float s = smoothstep(.5, -.25, max(h.x, h.y)); if (gloss > .5) alb += .22 * smoothstep(.04, -.02, max(h.x, h.y)); else alb += alb * s * (gloss - .06) * (.3 + 6. * pow(1. - max(dot(-d, g), 0.), 4.)) * 3.; }
-  o0 = vec4((L[0].rgb * sk * hs / N + UC * un * hu / N) * ao + L[1].w * L[2].rgb * ha / N * ao, vis);
-  { // one of its two lamps
-    vec4 a = LA[rnd() < .5 ? 0 : 1]; vec3 l = a.xyz - p; float r = length(l), c = max(dot(q, l) / r, 0.) * a.w * 2. / max(r * r, .004) * smoothstep(2.6, 1.2, r); if (c > 1e-4 && !hidden(p, l / r, r - .02)) o0.rgb += LC * min(c, 4.) / up; }
-  // dust, where the sun gets to: only the stretch of the ray that can be inside the beam
-  float t0 = 0., t1 = t, air = 0.; for (int i = 0; i < 2; i++) { int m = i + 1; float a = E[m] - K[m] * (E.x + W) / K.x - G[i], b = d[m] - K[m] * d.x / K.x, h = G[i + 2] + .2, u = (-h - a) / b, v = (h - a) / b; t0 = max(t0, min(u, v)); t1 = min(t1, max(u, v)); }
-  if (t1 > t0) { for (float i = 0.; i < 3.; i++) { vec3 z = E + d * mix(t0, t1, (i + rnd()) / 3.); float b = window(z); if (b > 0. && !hidden(z, K, 99.)) air += b * (.55 + .9 * fbm(z.xy * 1.6 + z.z * 1.1)); } air *= (t1 - t0) / 3.; }
+  hs /= N; ha /= N; vec3 direct = SK * sk, most = max(all - (house ? direct : vec3(0)), all * .15); float a = dot(most, vec3(.33)), b = dot(SK, vec3(.33)), up = (sq * b + a) / (sk * b + a), sun = max(dot(q, K), 0.);
+  if (dot(g, K) <= 0.) sun = 0.; if (sun > 0.) { for (float i = 0.; i < N + 1.; i++) vis += float(SUN(p, cell)); vis /= N + 1.; }
+  // damp concrete mirrors the windows a little when seen flat on
+  if (gloss > .1) { vec3 r = reflect(d, normalize(mix(g, q, .35))); vec4 e = pl(cell, 5); for (int j = int(e.x); j < int(e.x) + int(e.y); j++) { vec4 w = pl(2 * j, 4), h = pl(2 * j + 1, 4); int m = int(w.w) >> 1; float z = (w[m] - p[m]) / r[m]; if (z < 0.) continue; vec3 u = abs(p + r * z - w.xyz) - h.xyz; u[m] = -9.; float s = max(u.x, max(u.y, u.z)); if (gloss > .5) alb += .22 * smoothstep(.04, -.02, s); else alb += alb * smoothstep(.5, -.25, s) * (gloss - .06) * (.3 + 6. * pow(1. - max(dot(-d, g), 0.), 4.)) * 3.; } }
+  o0 = vec4(most * ha + direct * hs, vis);
+  { // one of the two lamps of 礫燈
+    vec4 a = LA[rnd() < .5 ? 0 : 1]; vec3 l = a.xyz - p; float r = length(l), e = max(dot(q, l) / r, 0.) * a.w * 2. / max(r * r, .004) * smoothstep(2.6, 1.2, r); if (e > 1e-4 && !things(p, l / r, r - .02)) { int c = cell; walls(p, l / r, r - .02, c, k); if (k == -2) o0.rgb += LC * min(e, 4.) / up; } }
   o1 = vec4(air, t, id, 0); o2 = vec4(alb * up, sun / up);
 }`;
 export const BACK = /*glsl*/`
@@ -230,7 +282,7 @@ uniform vec4 Q[48], QP[48];                         // the rods of 礫燈
 uniform float N;                                    // how many pictures to remember
 // where what is seen at c, t away, was in the last picture
 vec2 was(vec2 c, float t, int id, out float far) {
-  vec3 p = E + dir(c) * t; if (id > 191 && id < 250) { int i = 2 * (id - 192); vec3 a = Q[i].xyz, e = Q[i + 1].xyz - a; float h = clamp(dot(p - a, e) / dot(e, e), 0., 1.); p += mix(QP[i].xyz - a, QP[i + 1].xyz - Q[i + 1].xyz, h); } else if (id > 31 && id < 250) { int i = id / 32 - 1; p = XP[i] * ((p - O[i].xyz) * X[i]) + OP[i].xyz; }
+  vec3 p = E + dir(c) * t; if (id > 191 && id < 250) { int i = 2 * (id - 192); vec3 a = Q[i].xyz, e = Q[i + 1].xyz - a; float h = clamp(dot(p - a, e) / dot(e, e), 0., 1.); p += mix(QP[i].xyz - a, QP[i + 1].xyz - Q[i + 1].xyz, h); } else if (id > 31 && id < 192) { int i = id / 32 - 1; p = XP[i] * ((p - O[i].xyz) * X[i]) + OP[i].xyz; }
   vec3 q = (p - EP) * BP; far = length(p - EP); return q.z < .02 ? vec2(-9) : (q.xy / q.z * VP.zw * .5 + .5) * V.xy;
 }
 `;
@@ -248,9 +300,9 @@ uniform highp sampler2D T0, T1, T2; uniform vec3 SC, AC; uniform float DARK; out
 float hash(vec2 p) { return fract(52.98292 * fract(dot(p, vec2(.06711, .00584)))); }
 void main() {
   ivec2 c = ivec2(gl_FragCoord.xy), z = ivec2(V.xy) - 1; vec4 a = texelFetch(T0, c, 0), b = texelFetch(T1, c, 0), m = texelFetch(T2, c, 0);
-  if (b.z > 249.) { o = vec4(m.rgb, 1); return; }
+  if (lit(b.z)) { o = vec4(m.rgb + AC * b.x, 1); return; }
   float w = 1., air = b.x, wa = 1., r = V.y * mix(.022, .0, smoothstep(0., 90., b.w)) / sqrt(max(b.y, .3)), f = (hash(gl_FragCoord.xy) + fract(J.z * .618)) * 6.2832; float s0 = a.w, ws = 1.;
-  if (r > .7) for (float i = 1.; i < 15.; i++) { float u = sqrt(i / 14.) * r, h = i * 2.39996 + f; ivec2 e = clamp(c + ivec2(vec2(cos(h), sin(h)) * u), ivec2(0), z); vec4 g = texelFetch(T1, e, 0); if (g.z > 249.) continue; float k = exp(-3. * i / 14.); air += g.x * k; wa += k; if (one(g.z) != one(b.z)) continue; vec4 q = texelFetch(T0, e, 0); a.rgb += q.rgb * k; w += k; k *= exp(-2. * abs(q.w - s0)) * smoothstep(.55, .1, i / 14.); a.w += q.w * k; ws += k; }
+  if (r > .7) for (float i = 1.; i < 15.; i++) { float u = sqrt(i / 14.) * r, h = i * 2.39996 + f; ivec2 e = clamp(c + ivec2(vec2(cos(h), sin(h)) * u), ivec2(0), z); vec4 g = texelFetch(T1, e, 0); if (lit(g.z)) continue; float k = exp(-3. * i / 14.); air += g.x * k; wa += k; if (one(g.z) != one(b.z)) continue; vec4 q = texelFetch(T0, e, 0); a.rgb += q.rgb * k; w += k; k *= exp(-2. * abs(q.w - s0)) * smoothstep(.55, .1, i / 14.); a.w += q.w * k; ws += k; }
   a.rgb /= w; a.w /= ws; air /= wa;
   o = vec4(min(m.rgb / 3.1416 * (a.rgb + SC * a.w * m.a) + m.rgb * vec3(.0045, .0052, .0060) * DARK + AC * air, 40.), 1);
 }`;
@@ -280,7 +332,7 @@ float n(vec2 p, float s) { vec2 i = floor(p), f = p - i; return mix(mix(hash(vec
 void main() {
   vec2 q = gl_FragCoord.xy / V.xy; vec3 c = texture(T, q).rgb, g = vec3(0);
   for (float i = 3.; i < 8.; i++) g += textureLod(T, q, i).rgb / 5.;
-  c = mix(c, g, Y.z) * V.z;
+  float l = dot(textureLod(T, vec2(.5), 20.).rgb, vec3(.3, .6, .1)); c = mix(c, g, Y.z) * V.z * clamp(pow(.095 / max(l, 1e-4), V.w), .45, 4.5); // the eye gets used to the dark
   vec2 d = (q - .5) * vec2(min(V.x / V.y, 1.), min(V.y / V.x, 1.)); c *= 1. - Y.y * dot(d, d);
   c = c * (2.51 * c + .03) / (c * (2.43 * c + .59) + .14);
   float y = dot(c, vec3(.2, .7, .1));

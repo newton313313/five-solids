@@ -1,12 +1,12 @@
 // ============================================================================
-// Rigid bodies: a few convex solids in a closed room. 240 steps a second; contacts from
+// Rigid bodies: a few convex solids in a house of blocks. 240 steps a second; contacts from
 // separating axes and clipped faces; impulses with friction, solved in turn.
 // ============================================================================
 import { hull, plato, add, sub, mul, dot, cross, unit, clamp, hypot, abs, max, min, sqrt, sin, cos } from './solids.js';
 import { S } from './settings.js';
 import { nearest } from './pet.js';
-const H = 1 / 240, NEAR = .004, SLOP = .0006;
-const { half: W, high: HI, back: ZB, front: ZF, pipe } = S.room, G = S.gap, DEEP = .3;
+import { blocks, windows, cells, outside } from './plan.js';
+const R = Math.random, H = 1 / 240, NEAR = .004, SLOP = .0006;
 const qmul = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
 const qunit = (q) => { const l = hypot(...q); return q.map((x) => x / l); };
 export const qaxis = (n, a) => [...mul(n, sin(a / 2)), cos(a / 2)];
@@ -17,12 +17,11 @@ export { qmul };
 function place(b) { // corners, normals and edges where they are now
   const { h, p, q } = b; b.V = h.V.map((v) => add(p, qrot(q, v))); b.N = h.F.map((f) => qrot(q, f.n)); b.O = h.F.map((f, i) => f.d + dot(b.N[i], p)); b.D = h.D.map((d) => qrot(q, d));
 }
-const fixed = (a, b) => { const c = mul(add(a, b), .5), d = mul(sub(b, a), .5), V = []; for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) V.push([d[0] * x, d[1] * y, d[2] * z]); return still(V, c); };
 const still = (V, p) => { const h = hull(V), b = { h, p, q: [0, 0, 0, 1], v: [0, 0, 0], w: [0, 0, 0], im: 0, ii: 0, r: h.r }; place(b); return b; };
 const WORLD = { p: [0, 0, 0], v: [0, 0, 0], w: [0, 0, 0], im: 0, ii: 0 };
-// the wall round the window, and the pipe
-const FRAME = [fixed([-W - DEEP, 0, ZB], [-W, G[0] - G[2], ZF]), fixed([-W - DEEP, G[0] + G[2], ZB], [-W, HI, ZF]), fixed([-W - DEEP, 0, ZB], [-W, HI, G[1] - G[3]]), fixed([-W - DEEP, 0, G[1] + G[3]], [-W, HI, ZF])];
-const PIPE = still([0, 1, 2, 3, 4, 5, 6, 7].flatMap((i) => [-HI / 2, HI / 2].map((y) => [.022 * cos(i * Math.PI / 4), y, .022 * sin(i * Math.PI / 4)])), [pipe, HI / 2, ZB + .055]);
+// the walls, ceilings and steps, each a solid that does not move
+export const HOUSE = blocks.map((b) => { const c = b.lo.map((x, k) => (x + b.hi[k]) / 2), V = b.foot.flatMap(([x, z]) => [b.y0, b.y1].map((y) => [x - c[0], y - c[1], z - c[2]])); return Object.assign(still(V, c), { lo: b.lo, hi: b.hi, box: b.foot.length == 4 && b.foot[0][1] == b.foot[1][1] }); });
+const PIPE = still([0, 1, 2, 3, 4, 5, 6, 7].flatMap((i) => [-1.4, 1.4].map((y) => [.022 * cos(i * Math.PI / 4), y, .022 * sin(i * Math.PI / 4)])), [S.pipe[0], 1.4, S.pipe[1]]);
 
 // which face of a is b furthest in front of
 function faces(a, b, near) {
@@ -51,16 +50,22 @@ function touch(a, b, out) {
   for (let i = 0; i < L.length && P.length; i++) { const o = R.V[L[i]], s = cross(sub(R.V[L[(i + 1) % L.length]], o), n), Q = []; P.forEach((x, j) => { const y = P[(j + 1) % P.length], d = dot(s, sub(x, o)), e = dot(s, sub(y, o)); if (d <= 0) Q.push(x); if (d * e < 0) Q.push(add(x, sub(y, x), d / (d - e))); }); P = Q; }
   for (const x of P) { const s = dot(n, x) - R.O[k]; if (s < near) out.push({ a, b, n: flip ? mul(n, -1) : n, s, p: add(x, n, -s / 2) }); }
 }
-const PLANES = [[[0, 1, 0], 0], [[0, -1, 0], -HI], [[1, 0, 0], -W], [[-1, 0, 0], -W], [[0, 0, 1], ZB], [[0, 0, -1], -ZF]];
 function walls(b, out) {
-  const near = NEAR + (hypot(...b.v) + hypot(...b.w) * b.r) * H, [x, y, z] = b.p, open = x < -W || x < -W + b.r + near && abs(y - G[0]) < G[2] + b.r + near && abs(z - G[1]) < G[3] + b.r + near;
-  PLANES.forEach(([n, d], i) => { if (i == 2 && (open || b.out) || dot(n, b.p) - d > b.r + near || b.out && i != 0) return; for (const v of b.V) { const s = dot(n, v) - d; if (s < near) out.push({ a: WORLD, b, n, s, p: v }); } });
-  if (open) for (const f of FRAME) touch(f, b, out);
-  if (z < ZB + .6) touch(PIPE, b, out);
+  const near = NEAR + (hypot(...b.v) + hypot(...b.w) * b.r) * H, lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9]; for (const v of b.V) for (let k = 0; k < 3; k++) { if (v[k] < lo[k]) lo[k] = v[k]; if (v[k] > hi[k]) hi[k] = v[k]; }
+  if (lo[1] < near) for (const v of b.V) if (v[1] < near) out.push({ a: WORLD, b, n: [0, 1, 0], s: v[1], p: v });
+  if (b.out) return;
+  for (const w of HOUSE) {
+    if (lo[0] > w.hi[0] + near || hi[0] < w.lo[0] - near || lo[1] > w.hi[1] + near || hi[1] < w.lo[1] - near || lo[2] > w.hi[2] + near || hi[2] < w.lo[2] - near) continue;
+    // in front of one side of a wall and nowhere near its ends, it might as well be a plane
+    let k = -1; if (w.box) for (let a = 0; a < 3; a++) { const c = (a + 1) % 3, d = (a + 2) % 3; if (lo[c] > w.lo[c] - .02 && hi[c] < w.hi[c] + .02 && lo[d] > w.lo[d] - .02 && hi[d] < w.hi[d] + .02 && (b.p[a] > w.hi[a] || b.p[a] < w.lo[a])) k = a; }
+    if (k < 0) { touch(w, b, out); continue; }
+    const g = b.p[k] > w.hi[k] ? 1 : -1, n = [0, 0, 0], e = g > 0 ? w.hi[k] : -w.lo[k]; n[k] = g; for (const v of b.V) { const s = v[k] * g - e; if (s < near) out.push({ a: WORLD, b, n, s, p: v }); }
+  }
+  if (hypot(b.p[0] - PIPE.p[0], b.p[2] - PIPE.p[2]) < .6) touch(PIPE, b, out);
 }
 // 礫燈 is three soft balls that share one speed; from above, or with its back to a wall, it stands firm
 function soft(o, b, out) {
-  for (const s of o.balls) { if (hypot(...sub(s.p, b.p)) > s.r + b.r + .06) continue; const [d, n, p] = nearest(b, s.p), e = d - s.r; if (e < NEAR + hypot(...sub(b.v, o.v)) * H) out.push({ a: n[1] > .6 || n[0] * o.p[0] < -.3 * abs(o.p[0]) && abs(o.p[0]) > W - .29 || n[2] > .3 && o.p[2] < ZB + .34 || n[2] < -.3 && o.p[2] > ZF - .32 ? { i: o.i, p: o.p, v: [o.v[0], 0, o.v[2]], w: o.w, im: 0, ii: 0 } : o, b, n, s: e, p }); }
+  for (const s of o.balls) { if (hypot(...sub(s.p, b.p)) > s.r + b.r + .06) continue; const [d, n, p] = nearest(b, s.p), e = d - s.r; if (e < NEAR + hypot(...sub(b.v, o.v)) * H) out.push({ a: n[1] > .6 || o.pushed.some((m) => dot(m, n) > .3) ? { i: o.i, p: o.p, v: [o.v[0], 0, o.v[2]], w: o.w, im: 0, ii: 0 } : o, b, n, s: e, p }); }
 }
 export function world(pet) {
   const B = S.solids.map((o, i) => { const h = plato(i, o.r), m = h.vol * S.body.density; return { i, h, r: h.r, m, im: 1 / m, ii: 1 / (h.turn * S.body.density), p: [0, 0, 0], q: [0, 0, 0, 1], v: [0, 0, 0], w: [0, 0, 0], out: 0 }; });
@@ -96,8 +101,8 @@ export function world(pet) {
     let calm = !w.held;
     for (const b of B) {
       const s = hypot(...b.v), t = hypot(...b.w), slow = s < .03 && t < .12; b.v = mul(b.v, slow ? .97 : 1 - .05 * H); b.w = mul(b.w, slow ? .97 : 1 - .35 * H); if (t > 30) b.w = mul(b.w, 30 / t);
-      if (!b.out && (b.p[0] < -W - DEEP - b.r || b.p[0] < -W - DEEP && b.p[1] < G[0] - G[2])) b.out = 1e-9; // out of the window: somebody throws it back in
-      if (b.out && (b.out += H) > 2.4 && !B.some((o) => o != b && o.p[0] < -W + .3 && hypot(o.p[1] - G[0], o.p[2] - G[1]) < 1)) { b.out = 0; b.p = [-W - DEEP - b.r * .9, G[0] - .05, G[1]]; b.v = [3.2 + Math.random(), 1.2, (Math.random() - .5) * .3]; b.w = [0, 1, 2].map(() => Math.random() * 6 - 3); }
+      if (!b.out && outside(b.p)) { b.out = 1e-9; b.by = windows.filter((w) => !w.slit).sort((x, y) => hypot(...sub(x.c, b.p)) - hypot(...sub(y.c, b.p)))[0]; } // out of a window: somebody throws it back in
+      if (b.out && (b.out += H) > 2.4) { const { c, s } = b.by, k = s >> 1, g = s & 1 ? 1 : -1; if (!B.some((o) => o != b && !o.out && hypot(...sub(o.p, c)) < .6)) { b.out = 0; b.p = [...c]; b.p[k] += g * .06; b.v = [0, 1.2, 0].map((x) => x + (R() - .5) * .3); b.v[k] = -g * (2.6 + R()); b.w = [0, 1, 2].map(() => R() * 6 - 3); b.q = level(b); } }
       place(b); if (!slow || b.out) calm = false;
     }
     w.still = calm ? w.still + H : 0; if (w.still > .5) { w.asleep = true; for (const b of B) { b.v = [0, 0, 0]; b.w = [0, 0, 0]; } }

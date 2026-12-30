@@ -2,11 +2,12 @@
 // The room, the walk, the hands
 // ============================================================================
 import { sin, cos, abs, min, max, sqrt, PI, hypot, exp, add, sub, mul, dot, cross, unit, clamp } from './solids.js';
-import { world, ray, qmul, qaxis, qrot } from './physics.js';
-import { LOOK, TRACE, KEEP, MIX, CALM, OPEN, FULL_V, SHOW_F } from './shaders.js';
+import { world, ray, HOUSE, qmul, qaxis, qrot } from './physics.js';
+import { BAKE, SMOOTH, LOOK, TRACE, KEEP, MIX, CALM, OPEN, FULL_V, SHOW_F } from './shaders.js';
 import { S } from './settings.js';
 import * as sound from './sound.js';
 import { pet } from './pet.js';
+import { TABLE, MAP, LW, LH, cells, where, shove, ground } from './plan.js';
 const $ = (s) => document.querySelector(s), cv = $('canvas'), gl = cv.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'high-performance' });
 const ok = gl && gl.getExtension('EXT_color_buffer_float') && (gl.getExtension('OES_texture_float_linear'), 1);
 if (!ok) document.body.textContent = '這個瀏覽器的 WebGL2 不夠新，請換 Chrome、Edge、Safari 或 Firefox 的新版本。'; else game();
@@ -15,12 +16,16 @@ function game() {
 const program = (f) => {
   const p = gl.createProgram();
   [[gl.VERTEX_SHADER, FULL_V], [gl.FRAGMENT_SHADER, f]].forEach(([t, s]) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (DEV && !gl.getShaderParameter(o, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(o)); gl.attachShader(p, o); });
-  gl.linkProgram(p); gl.useProgram(p); const u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
-  for (let i = 0; i < n; i++) { const { name, type } = gl.getActiveUniform(p, i), k = name.replace('[0]', ''), at = gl.getUniformLocation(p, name); u[k] = type == gl.FLOAT_MAT3 ? (v) => gl.uniformMatrix3fv(at, false, v) : type == gl.FLOAT_VEC4 ? (v) => gl.uniform4fv(at, v) : type == gl.FLOAT_VEC3 ? (v) => gl.uniform3fv(at, v) : type == gl.FLOAT ? (v) => gl.uniform1f(at, v) : (v) => gl.uniform1i(at, v); }
+  gl.linkProgram(p); if (DEV && !gl.getProgramParameter(p, gl.LINK_STATUS)) console.error("link", gl.getProgramInfoLog(p)); gl.useProgram(p); const u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) { const { name, type } = gl.getActiveUniform(p, i), k = name.replace('[0]', ''), at = gl.getUniformLocation(p, name); u[k] = type == gl.FLOAT_MAT3 ? (v) => gl.uniformMatrix3fv(at, false, v) : type == gl.FLOAT_VEC4 ? (v) => gl.uniform4fv(at, v) : type == gl.FLOAT_VEC3 ? (v) => gl.uniform3fv(at, v) : type == gl.FLOAT_VEC2 ? (v) => gl.uniform2fv(at, v) : type == gl.FLOAT ? (v) => gl.uniform1f(at, v) : (v) => gl.uniform1i(at, v); }
   return { p, u };
 };
-const [see, trace, keep, blend, calm, open, show] = [LOOK, TRACE, KEEP, MIX, CALM, OPEN, SHOW_F].map(program);
+const [bake, smooth, see, trace, keep, blend, calm, open, show] = [BAKE, SMOOTH, LOOK, TRACE, KEEP, MIX, CALM, OPEN, SHOW_F].map(program);
 gl.bindVertexArray(gl.createVertexArray());
+// the plan as numbers, and the light on the walls
+const table = (f, w, h, d) => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 1, f, w, h); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); if (d) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.FLOAT, d); return { t }; };
+const PL = table(gl.RGBA32F, 256, 6, TABLE), AT0 = table(gl.RGBA32F, LW, LH, MAP), patch = () => { const t = table(gl.RGBA16F, LW, LH), f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.t, 0); gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]); return { f, t: t.t, w: LW, h: LH }; };
+let lit = [patch(), patch()], LM = patch(), baked = 0;
 let w = 0, h = 0, T, frames = 0;
 function size(a, b) {
   if (a == w && b == h) return; if (T) for (const t of T.all) { gl.deleteTexture(t.t); } if (T) T.fb.forEach((f) => gl.deleteFramebuffer(f)); w = a; h = b; frames = 0;
@@ -31,31 +36,20 @@ function size(a, b) {
   T.look = to(tex(F), tex(D), tex(F)); T.raw = to(tex(F), tex(D), tex(F)); T.old = to(tex(F), tex(D)); T.now = to(tex(F), tex(D)); T.mix = to(tex(F)); T.was = to(tex(F, gl.LINEAR)); T.is = to(tex(F, gl.LINEAR)); T.end = to(tex(F, gl.LINEAR, 1));
 }
 function pass({ p, u }, to, tx, un) {
-  gl.useProgram(p); gl.bindFramebuffer(gl.FRAMEBUFFER, to ? to.f : null); gl.viewport(0, 0, to ? w : cv.width, to ? h : cv.height);
+  gl.useProgram(p); gl.bindFramebuffer(gl.FRAMEBUFFER, to ? to.f : null); gl.viewport(0, 0, to ? to.w || w : cv.width, to ? to.h || h : cv.height);
   Object.entries(tx).forEach(([k, t], i) => { if (u[k]) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t.t); u[k](i); } });
   for (const k in un) if (u[k]) u[k](un[k]); gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 // ---------------------------------------------------------------- the room and its light
-const { half: W, high: HI, back: ZB, front: ZF } = S.room, G = S.gap, L = S.light, K = unit(L.from), pal = pet((what, o) => { const d = sub(o.p, me.p), l = hypot(...d); sound.voice(what, dot(d, [cos(me.yaw), 0, sin(me.yaw)]) / (l || 1), l); }), game = world(pal), B = game.B;
-const planes = B.flatMap((b) => b.h.F.flatMap((f) => [...f.n, f.d])), area = 4 * G[2] * G[3];
+const L = S.light, K = unit(L.from), pal = pet((what, o) => { const d = sub(o.p, me.p), l = hypot(...d); sound.voice(what, dot(d, [cos(me.yaw), 0, sin(me.yaw)]) / (l || 1), l); }), game = world(pal), B = game.B;
+const planes = B.flatMap((b) => b.h.F.flatMap((f) => [...f.n, f.d]));
 const even = (i, k) => (i * [.8191725, .6710436, .7548777, .5698403][k] + k * .37) % 1, mat = (q) => [[1, 0, 0], [0, 1, 0], [0, 0, 1]].flatMap((v) => qrot(q, v));
-// where the sun that comes in falls: eight places, on the room or on a solid
-function fallen(i) {
-  const U = [], N = [], d = mul(K, -1);
-  for (let k = 0; k < 8; k++) {
-    const o = [-W + .001, G[0] + ((k >> 2) + even(i, 0)) * G[2] - G[2], G[1] + ((k & 3) + even(i + k * 7, 1)) * G[3] / 2 - G[3]];
-    let t = 99, n; [[d[0], W - o[0], [-1, 0, 0]], [-d[1], o[1], [0, 1, 0]], [-d[2], o[2] - ZB, [0, 0, 1]], [d[2], ZF - o[2], [0, 0, -1]]].forEach(([v, s, m]) => { if (v > 0 && s / v < t) { t = s / v; n = m; } });
-    const [s, b] = ray(B, o, d); if (b && s < t) { t = s; const p = add(o, d, s); let m = -1; b.N.forEach((x, j) => { const e = abs(dot(x, p) - b.O[j]); if (m < 0 || e < m) { m = e; n = x; } }); }
-    U.push(...add(add(o, d, t), n, .012), area * K[0] * -1 / 8); N.push(...n);
-  }
-  return [U, N];
-}
 // ---------------------------------------------------------------- you
-const me = { p: [S.walk.at[0], 0, S.walk.at[1]], v: [0, 0], yaw: S.walk.yaw, pitch: S.walk.pitch, bob: 0 }, keys = {}, pad = [0, 0];
+const me = { p: [S.walk.at[0], 0, S.walk.at[1]], v: [0, 0], fall: 0, room: '', yaw: S.walk.yaw, pitch: S.walk.pitch, bob: 0 }, keys = {}, pad = [0, 0];
 let from = 0, spin = 0, turned = 0, quick = 0, seen = null, said = '', shots = 0, quality = 1;
-const ahead = () => [sin(me.yaw) * cos(me.pitch), sin(me.pitch), -cos(me.yaw) * cos(me.pitch)], eye = () => [me.p[0], S.walk.eye + sin(me.bob * 2) * .012, me.p[2]];
+const ahead = () => [sin(me.yaw) * cos(me.pitch), sin(me.pitch), -cos(me.yaw) * cos(me.pitch)], eye = () => [me.p[0], me.p[1] + S.walk.eye + sin(me.bob * 2) * .012, me.p[2]];
 function aim() { // what you look at, near enough to take
-  const o = eye(), d = ahead(); let [t, b] = ray(B, o, d); if (!b) [t, b] = ray(B, o, d, .05); const near = pal.near(o, d); if (!game.held && near < t && near < S.pet.reach) return pal; return b && !b.out && t < S.hand.reach ? b : null;
+  const o = eye(), d = ahead(); let [t, b] = ray(B, o, d); if (!b) [t, b] = ray(B, o, d, .05); if (min(t, pal.near(o, d)) > ray(HOUSE, o, d)[0]) return null; const near = pal.near(o, d); if (!game.held && near < t && near < S.pet.reach) return pal; return b && !b.out && t < S.hand.reach ? b : null;
 }
 function take() { const b = aim(); if (!b) return false; if (b == pal) { pal.stroke(); return true; } game.held = b; spin = me.yaw; turned = 0; game.hold = game.level(b); game.wake(); sound.step(); return true; }
 function drop() { if (game.held) { game.held.v = mul(game.held.v, .4); game.held = null; game.wake(); } from = 0; }
@@ -69,15 +63,16 @@ function walk(dt) {
   const f = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) + pad[1], s = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0) + pad[0], l = max(1, hypot(f, s)), c = cos(me.yaw), n = sin(me.yaw), k = 1 - exp(-dt * 11);
   me.v[0] += ((n * f + c * s) / l * S.walk.speed - me.v[0]) * k; me.v[1] += ((-c * f + n * s) / l * S.walk.speed - me.v[1]) * k; if (hypot(...me.v) < .01) me.v = [0, 0];
   me.p[0] += me.v[0] * dt; me.p[2] += me.v[1] * dt; const sp = hypot(...me.v), was = me.bob; me.bob = sp ? me.bob + sp * dt * 2.1 : me.bob; if (Math.floor(me.bob / PI + .25) != Math.floor(was / PI + .25)) sound.step();
-  for (const b of B) if (b != game.held && !b.out && b.p[1] < 1.7) { // no walking through a block; it gives a little
+  for (const b of B) if (b != game.held && !b.out && b.p[1] < me.p[1] + 1.7 && b.p[1] > me.p[1] - .1) { // no walking through a block; it gives a little
     const d = [me.p[0] - b.p[0], me.p[2] - b.p[2]], q = hypot(...d) || 1, r = S.walk.wide + b.r * .72; if (q < r) { const x = d[0] / q, z = d[1] / q; me.p[0] += x * (r - q); me.p[2] += z * (r - q); const u = -(me.v[0] * x + me.v[1] * z); if (u > .3) { const g = .35 * u + b.v[0] * x + b.v[2] * z; if (g > 0) { b.v[0] -= x * g; b.v[2] -= z * g; game.wake(); } } }
   }
-  { const d = [me.p[0] - pal.p[0], me.p[2] - pal.p[2]], q = hypot(...d) || 1, r = S.walk.wide + .2; if (q < r) { me.p[0] += d[0] / q * (r - q); me.p[2] += d[1] / q * (r - q); } }
-  const e = S.walk.wide; me.p[0] = clamp(me.p[0], -W + e, W - e); me.p[2] = clamp(me.p[2], ZB + e, ZF - e);
+  { const d = [me.p[0] - pal.p[0], me.p[2] - pal.p[2]], q = hypot(...d) || 1, r = S.walk.wide + .2; if (q < r && me.p[1] < .4) { me.p[0] += d[0] / q * (r - q); me.p[2] += d[1] / q * (r - q); } }
+  me.p = shove(me.p, S.walk.wide, me.p[1], me.p[1] + S.walk.tall, S.walk.step)[0];
+  const g = ground(me.p, me.p[1], S.walk.step); if (me.p[1] > g + S.walk.step || me.fall) { me.fall += S.body.gravity * dt; me.p[1] -= me.fall * dt; if (me.p[1] <= g) { me.p[1] = g; me.fall = 0; sound.step(); } } else { me.p[1] += (g - me.p[1]) * (1 - exp(-dt * 14)); if (abs(g - me.p[1]) < .001) me.p[1] = g; }
 }
 function hold() {
   const b = game.held; if (!b) return; const d = ahead(), x = [cos(me.yaw), 0, sin(me.yaw)], y = cross(x, d), k = force(), o = eye();
-  let p = add(add(add(o, d, S.hand.near + b.r * .5 - .28 * k), x, .32), y, -.34 + .06 * k); p[1] = max(p[1], b.r * .8);
+  let p = add(add(add(o, d, S.hand.near + b.r * .5 - .28 * k), x, .32), y, -.34 + .06 * k); p[1] = max(p[1], me.p[1] + b.r * .8);
   game.aim = { p, q: qmul(qaxis([0, 1, 0], spin - me.yaw + turned), game.hold), v: [me.v[0], 0, me.v[1]] };
   if (hypot(...sub(b.p, o)) > S.hand.reach + b.r + .3) drop();
 }
@@ -85,20 +80,22 @@ function hold() {
 let last = null;
 const state = () => { const d = ahead(), x = [cos(me.yaw), 0, sin(me.yaw)], y = cross(x, d), z = S.walk.zoom * min(1, w / h / .9 + .15); return { E: eye(), B: [...x, ...y, ...d], V: [w, h, z * h / w, z], O: B.flatMap((b) => [...b.p, b.r]), X: B.flatMap((b) => mat(b.q)), Q: pal.Q.slice() }; };
 function draw(rest) { // rest: nothing has moved since the last picture
-  const s = state(), l = last && frames ? last : s; if (rest) shots++; else shots = 0; frames++; const n = frames % 4096, [U, UN] = fallen(rest ? n : n % 8);
-  const c = { ...s, R: [W, HI, ZB, ZF], G, K, A0: S.concrete, S0: S.lighter, P: planes, J: [(even(n, 2) - .5), (even(n, 3) - .5), n, rest || quality < 1 ? 1 : 2], PX: S.room.pipe, U, UN, UC: mul(L.fallColour, L.fall * .30 / PI), L: [...mul(L.skyColour, L.sky), L.soft, .3, .3, 1, L.walls * PI, ...L.wallColour, 0], SC: mul(L.sunColour, L.sun), AC: mul(L.airColour, L.air), DARK: L.dark, EP: l.E, BP: l.B, VP: l.V, OP: l.O, XP: l.X, QP: l.Q, C: pal.C, CH: pal.H, CX: pal.X, CM: [pal.M[0], pal.M[1], pal.M[2] * S.pet.shine, pal.M[3]], CC: [S.pet.back, S.pet.belly, S.pet.fin, S.pet.iris, S.pet.lamp].flat(), LC: S.pet.lamp, LA: pal.lamps.flatMap((p) => [...p, S.pet.light * pal.M[2] * PI]) };
-  const [A, C, D] = T.look.c; pass(see, T.look, {}, c); pass(trace, T.raw, { T0: A, T1: C, T2: D }, c);
+  const s = state(), l = last && frames ? last : s; if (rest) shots++; else shots = 0; frames++; const n = frames % 4096;
+  const c = { ...s, K, CE: max(0, where(s.E, .02)), A0: S.concrete, S0: S.lighter, P: planes, J: [(even(n, 2) - .5), (even(n, 3) - .5), n, rest || quality < 1 ? 1 : 2], PX: S.pipe, SK: mul(L.skyColour, L.sky), SF: [L.soft, L.bounce, L.below, L.walls], SC: mul(L.sunColour, L.sun), AC: mul(L.airColour, L.air), DARK: L.dark, EP: l.E, BP: l.B, VP: l.V, OP: l.O, XP: l.X, QP: l.Q, C: pal.C, CH: pal.H, CX: pal.X, CM: [pal.M[0], pal.M[1], pal.M[2] * S.pet.shine, pal.M[3]], CC: [S.pet.back, S.pet.belly, S.pet.fin, S.pet.iris, S.pet.lamp].flat(), LC: S.pet.lamp, LA: pal.lamps.flatMap((p) => [...p, S.pet.light * pal.M[2] * PI]) };
+  for (let i = baked ? 1 : 60; i--;) { baked++; pass(bake, lit[1], { AT0, H0: lit[0], PL, LM }, { ...c, J: [0, 0, baked % 4096, 1], N: rest ? 3000 : baked < 300 ? 300 : 220 }); lit.reverse(); if (i % 4 == 0) pass(smooth, LM, { AT0, H0: lit[0] }, {}); }
+  const [A, C, D] = T.look.c; pass(see, T.look, { PL, LM }, c); pass(trace, T.raw, { T0: A, T1: C, T2: D, PL, LM }, c);
   const [T0, T1, T2] = T.raw.c; pass(keep, T.now, { T0, T1, H0: T.old.c[0], H1: T.old.c[1] }, { ...c, N: frames < 2 ? 1 : rest ? 900 : game.asleep ? 40 : 14 });
   pass(blend, T.mix, { T0: T.now.c[0], T1: T.now.c[1], T2 }, c);
   pass(calm, T.is, { T0: T.mix.c[0], T1: T.now.c[1], H0: T.was.c[0] }, { ...c, N: rest && shots > 12 ? 900 : 10 });
   pass(open, T.end, { T0: T.is.c[0] }, {}); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, T.end.c[0].t); gl.generateMipmap(gl.TEXTURE_2D);
-  const p = S.print; pass(show, null, { T: T.end.c[0] }, { V: [cv.width, cv.height, p.exposure, 0], Y: [p.grain, p.corners, p.glow, p.colour], F: rest ? 0 : (frames % 16) * 7 });
+  const p = S.print; pass(show, null, { T: T.end.c[0] }, { V: [cv.width, cv.height, p.exposure, p.adapt], Y: [p.grain, p.corners, p.glow, p.colour], F: rest ? 0 : (frames % 16) * 7 });
   [T.old, T.now] = [T.now, T.old]; [T.was, T.is] = [T.is, T.was]; last = s;
 }
 // ---------------------------------------------------------------- the loop
 const label = $('#n'), ring = $('#r');
 function tell() {
-  const b = game.held || (seen = aim()), t = b == pal ? `${S.pet.name}　摸摸牠` : b ? `${S.solids[b.i].name}　${b.h.F.length} 面 ${b.h.E.length} 稜 ${b.h.V.length} 頂點` : ''; if (t != said) label.textContent = said = t;
+  const c = cells[where(me.p.map((x, k) => k == 1 ? .5 : x))]; if (c?.room && c.name != me.room) { me.room = c.name; me.until = performance.now() + 1800; }
+  const b = game.held || (seen = aim()), t = b == pal ? `${S.pet.name}　摸摸牠` : b ? `${S.solids[b.i].name}　${b.h.F.length} 面 ${b.h.E.length} 稜 ${b.h.V.length} 頂點` : performance.now() < me.until ? me.room : ''; if (t != said) label.textContent = said = t;
   ring.className = game.held ? 'full' : b ? 'on' : ''; ring.style.setProperty('--k', force());
 }
 let before = 0, mark = '', slow = .0167, count = 0, tried = 0, fixed = 0, stop = 0;
@@ -146,5 +143,5 @@ onkeydown = (e) => { if (e.ctrlKey || e.metaKey) return; keys[e.code] = 1; if (e
 onkeyup = (e) => { keys[e.code] = 0; }; onblur = () => { for (const k in keys) keys[k] = 0; from = 0; };
 $('#d').onclick = drop; if (matchMedia('(pointer:coarse)').matches) document.body.classList.add('touch');
 gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); requestAnimationFrame(frame);
-if (DEV) window.kit = { game, pal, me, S, B, take, drop, hurl, press, release, tick, draw, size, gl, cv, T: () => T, get quality() { return quality; }, get shots() { return shots; }, stop(x) { stop = x; }, async snap(name, a, b, n, moving) { stop = 1; cv.width = a; cv.height = b; size(a, b); frames = 0; shots = 0; const t = performance.now(); if (!moving) game.asleep = true; for (let i = 0; i < n; i++) { if (moving) moving(i); draw(!moving && i > 0); if (i % 8 == 7) { const p = new Uint8Array(4); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, p); await new Promise((r) => setTimeout(r)); } } const p = new Uint8Array(4); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, p); const ms = (performance.now() - t) / n; draw(!moving); const q = await new Promise((r) => cv.toBlob(r, 'image/png')); await fetch('/put/' + name, { method: 'PUT', body: q }); stop = 0; return ms.toFixed(1) + ' ms'; } };
+if (DEV) window.kit = { MAP, game, pal, LM: () => LM, lit: () => lit, me, S, B, take, drop, hurl, press, release, tick, draw, size, gl, cv, T: () => T, get quality() { return quality; }, get shots() { return shots; }, stop(x) { stop = x; }, async snap(name, a, b, n, moving) { stop = 1; cv.width = a; cv.height = b; size(a, b); frames = 0; shots = 0; const t = performance.now(); if (!moving) game.asleep = true; for (let i = 0; i < n; i++) { if (moving) moving(i); draw(!moving && i > 0); if (i % 8 == 7) { const p = new Uint8Array(4); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, p); await new Promise((r) => setTimeout(r)); } } const p = new Uint8Array(4); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, p); const ms = (performance.now() - t) / n; draw(!moving); const q = await new Promise((r) => cv.toBlob(r, 'image/png')); await fetch('/put/' + name, { method: 'PUT', body: q }); stop = 0; return ms.toFixed(1) + ' ms'; } };
 }

@@ -5,6 +5,7 @@
 // ============================================================================
 import { add, sub, mul, dot, cross, unit, clamp, hypot, abs, max, min, sqrt, sin, cos, exp, PI } from './solids.js';
 import { S } from './settings.js';
+import { shove, where, way, cells, STAIRS, LANDING } from './plan.js';
 const R = Math.random, rr = (a, b) => a + (b - a) * R(), mix = (a, b, k) => add(mul(a, 1 - k), b, k), UP = [0, 1, 0], wrap = (a) => a - 2 * PI * Math.round(a / 2 / PI), flat = (a) => [a[0], 0, a[2]];
 // the point of a solid nearest to c: [distance, below 0 inside; which way from c to the solid; the point]
 export function nearest(b, c) {
@@ -15,8 +16,8 @@ export function nearest(b, c) {
   return [best, unit(sub(at, c)), at];
 }
 export function pet(say = () => {}) {
-  const T = S.pet, { half: W, back: ZB, front: ZF } = S.room, LEG = .125;
-  const o = { i: 'pet', p: [T.at[0], 0, T.at[1]], v: [0, 0, 0], w: [0, 0, 0], im: 1 / T.mass, ii: 0, yaw: T.yaw, fear: 0, joy: 0, sleep: 0, still: false, Q: new Float32Array(192), balls: [], goal: { kind: 'idle', t: 2.5 } };
+  const T = S.pet, LEG = .125;
+  const o = { i: 'pet', p: [T.at[0], 0, T.at[1]], v: [0, 0, 0], w: [0, 0, 0], im: 1 / T.mass, ii: 0, yaw: T.yaw, fear: 0, joy: 0, sleep: 0, still: false, Q: new Float32Array(192), balls: [], pushed: [], goal: { kind: 'idle', t: 2.5 } };
   let t = 0, turn = 0, stand = 1, sq = 0, sv = 0, reach = 0, gy = 0, gp = 0, fin = .5, lid = 0, blink = 2, quiet = 0, stun = 0, rest = 0, wait = 0, last = null, own = 0, aired = false, swing = 0, look = [0, 1, 3], glance = 0, bob = 0, side = 1;
   const legs = [-1, 1].flatMap((x) => [.15, 0, -.15].map((z, i) => ({ x, z, set: (i + (x > 0)) % 2, f: null, from: null, k: 1 }))), feel = [-1, 1].map((x) => ({ x, p: null, v: [0, 0, 0] })), tail = [{}, {}];
   const ahead = () => [sin(o.yaw), 0, -cos(o.yaw)], right = () => [cos(o.yaw), 0, sin(o.yaw)];
@@ -31,20 +32,26 @@ export function pet(say = () => {}) {
     if (g.kind == 'go') to = g.to;
     if (g.kind == 'come') { const d = flat(sub(o.p, me.p)); to = add(flat(me.p), unit(d), .85); }
     if (g.kind == 'visit') { const d = flat(sub(o.p, g.b.p)), q = hypot(...d); to = add(flat(g.b.p), unit(d), g.b.r + .27); if (q < g.b.r + .36) { next('sniff', rr(1.4, 2.6), { b: g.b }); say('mm', o); } }
+    if (to) to = route(to);
     if (g.kind == 'sniff' || g.kind == 'nudge') { const d = flat(sub(g.b.p, o.p)); face(d, dt, 4); if (g.kind == 'nudge') go = mul(unit(d), .75); if (hypot(...d) > g.b.r + .6) g.t = 0; }
     if (g.kind == 'idle' && o.joy > 0) face(flat(sub(me.p, o.p)), dt, 3);
     if (to) { const d = flat(sub(to, o.p)), q = hypot(...d); if (q < .06) g.t = min(g.t, 0); else go = mul(d, min(1, q * 4) / q); if (q > 1.5) speed = T.trot; }
     if (g.kind == 'sleep' && quiet < 1) g.t = 0; else if (g.kind != 'sleep' && quiet > T.sleepy) next('sleep', 1e9);
-    if (g.t <= 0) { const k = R(), d = hypot(...flat(sub(me.p, o.p))), low = G.B.filter((b) => !b.out && b != G.held && b.p[1] < .4);
+    if (g.t <= 0) { const k = R(), d = hypot(...flat(sub(me.p, o.p))), low = G.B.filter((b) => !b.out && b != G.held && b.p[1] < .4 && !(where(b.p) == STAIRS && b.p[2] < LANDING));
       if (g.kind == 'sniff' && R() < .55 && g.b != G.held && quiet < T.sleepy / 2) { own = 9; next('nudge', .55, { b: g.b }); }
-      else if (last && last != G.held && hypot(...last.v) < .2 && !last.out && last.p[1] < .4) { next('visit', 9, { b: last }); last = null; }
-      else if (g.kind != 'idle' || k < .15) next('idle', rr(1.2, 3.6)); else if (k < .42) next('go', 7, { to: [rr(-W + .5, W - .5), 0, rr(ZB + .6, 3.2)] }); else if (k < .7 && low.length) next('visit', 9, { b: low[R() * low.length | 0] }); else if (d > 1.3) next('come', 6); else next('idle', 2); }
+      else if (last && last != G.held && hypot(...last.v) < .2 && !last.out && last.p[1] < .4) { next('visit', 16, { b: last }); last = null; }
+      else if (g.kind != 'idle' || k < .15) next('idle', rr(1.2, 3.6)); else if (k < .42) next('go', 14, { to: somewhere() }); else if (k < .7 && low.length) next('visit', 14, { b: low[R() * low.length | 0] }); else if (d > 1.3) next('come', 14); else next('idle', 2); }
     if (g.kind != 'nudge') { // keep off the blocks, off your feet, off the walls
       const off = (p, r) => { const d = flat(sub(o.p, p)), q = hypot(...d) || 1, k = (r - q) / .35; if (k > 0) { const n = mul(d, 1 / q), s = [-n[2], 0, n[0]]; go = add(add(go, n, 1.2 * k), s, k * (dot(s, go) < 0 ? -.8 : .8) * min(1, hypot(...go))); } };
       for (const b of G.B) if (!b.out && b.p[1] < .8 && !(b == g.b && b != G.held)) off(b.p, b.r + .48); off(me.p, .72);
     }
     return mul(go, speed / max(1, hypot(...go)));
   }
+  // through the doors: to the middle of the next hole, then a step beyond it
+  function route(to) { const a = max(where(o.p), 0) || where(o.p, .14), b = where([to[0], .3, to[2]], .1); if (a < 0 || b < 0 || a == b) return to; const w = way(a, b).filter((i) => i != a), c = cells[w[0]]; if (!c) return to; const mid = (c) => [(c.lo[0] + c.hi[0]) / 2, 0, (c.lo[2] + c.hi[2]) / 2];
+    if (c.hole) { const m = mid(c), k = c.n, g = o.p[k] < m[k] ? 1 : -1; if (abs(o.p[2 - k] - m[2 - k]) > .10 && abs(o.p[k] - m[k]) > .22) { m[k] -= g * .34; return m; } m[k] += g * .5; return m; }
+    if (cells[a].hole && w[0] == b) return to; const h = c, q = [clamp(to[0], h.lo[0] + .3, h.hi[0] - .3), 0, clamp(to[2], h.lo[2] + .3, h.hi[2] - .3)]; return q; }
+  function somewhere() { const rooms = cells.map((c, i) => i).filter((i) => cells[i].room && i != 1), here = where(o.p, .1), i = R() < .5 && here >= 0 && cells[here].room ? here : rooms[R() * rooms.length | 0], c = cells[i], z0 = i == STAIRS ? LANDING : c.lo[2]; return [rr(c.lo[0] + .35, c.hi[0] - .35), 0, rr(z0 + .35, c.hi[2] - .35)]; }
   function face(d, dt, k) { const e = hypot(d[0], d[2]) < 1e-3 ? 0 : wrap(Math.atan2(d[0], -d[2]) - o.yaw); turn += (clamp(e * k, -T.turn, T.turn) - turn) * (1 - exp(-dt * 10)); return e; }
   // G: the world; me: you; aim: where you are about to throw, or nothing
   o.tick = (dt, G, me, aim) => {
@@ -52,7 +59,7 @@ export function pet(say = () => {}) {
     t += dt; wait -= dt; stun -= dt; o.joy -= dt; o.fear = max(0, o.fear - dt * .45); const ground = o.p[1] <= 0 && o.v[1] <= 0; turn *= exp(-dt * 6);
     // something comes flying: jump out of its way, most of the time
     for (const b of G.B) { const s = hypot(...b.v); if (b == G.held || b.out || s < 1.6 || G.asleep) { b.met = 0; continue; } const d = sub(add(o.p, UP, .22), b.p); let k = 0, q = d, l = 1e9; for (let i = 1; i < 20; i++) { const u = i * .045, e = sub(d, mul(b.v, u)); e[1] = (e[1] + S.body.gravity * u * u / 2) * .7; const m = hypot(...e); if (m < l) { l = m; q = e; k = u; } } if (b.met || l > b.r + .36 || k > .62) continue; b.met = 1; o.fear = 1;
-      if (ground && wait <= 0 && R() < T.wits) { let n = unit([-b.v[2], 0, b.v[0]]); if (dot(n, q) < 0) n = mul(n, -1); const free = (n) => { const e = add(o.p, n, .7); return min(0, W - .3 - abs(e[0]), e[2] - ZB - .3, ZF - .3 - e[2]) * 3 + min(0, ...G.B.map((x) => x == b || x.out ? 0 : hypot(...sub(x.p, e)) - x.r - .3)); }; if (free(mul(n, -1)) > free(n) + .25) n = mul(n, -1); o.v = [n[0] * 2.1, 1.9, n[2] * 2.1]; wait = .7; stun = .3; say('eh', o); } }
+      if (ground && wait <= 0 && R() < T.wits) { let n = unit([-b.v[2], 0, b.v[0]]); if (dot(n, q) < 0) n = mul(n, -1); const free = (n) => { const e = add(o.p, n, .7); return -3 * hypot(...sub(shove(e, .3, 0, .5, .05)[0], e)) - (where(e, .05) == where(o.p, .05) ? 0 : 1) + min(0, ...G.B.map((x) => x == b || x.out ? 0 : hypot(...sub(x.p, e)) - x.r - .3)); }; if (free(mul(n, -1)) > free(n) + .25) n = mul(n, -1); o.v = [n[0] * 2.1, 1.9, n[2] * 2.1]; wait = .7; stun = .3; say('eh', o); } }
     let go = [0, 0, 0]; if (stun <= 0) go = wish(dt, G, me); else o.goal.t -= dt;
     if (aim && stun <= 0) { const d = sub(add(o.p, UP, .2), aim.o), k = dot(d, aim.d), q = sub(d, mul(aim.d, k)); if (k > 0 && hypot(...q) < .5) { o.fear = max(o.fear, .5); const n = flat(q), l = hypot(...n); go = mul(l > .02 ? mul(n, 1 / l) : right(), .8); } }
     if (ground) {
@@ -63,7 +70,7 @@ export function pet(say = () => {}) {
     o.p = add(o.p, o.v, dt); if (o.p[1] < 0) { o.p[1] = 0; o.v[1] = 0; }
     for (const s of o.balls) for (const b of G.B) if (!b.out && hypot(...sub(s.p, b.p)) < s.r + b.r) { // not through the blocks; what it leans on may move
       const [d, n] = nearest(b, s.p), e = s.r - .012 - d; if (e < 0) continue; const m = flat(n), l = hypot(...m); if (l > .3) { o.p = add(o.p, m, -min(e, 1.5 * dt) / l); if (o.goal.kind == 'nudge' && G.asleep) G.wake(); } }
-    o.p[0] = clamp(o.p[0], -W + .27, W - .27); o.p[2] = clamp(o.p[2], ZB + .32, ZF - .3);
+    [o.p, o.pushed] = shove(o.p, .25, o.p[1], o.p[1] + .5, .05);
     pose(dt);
     if (o.goal.kind == 'sleep' && o.sleep > .995) { if ((rest += dt) > 2.5) o.still = true; } else rest = 0;
   };
