@@ -1,0 +1,19 @@
+// Is it one ball all the way? Counts at many moments of the story:  node clay.test.mjs [from to]
+import { bing, blocks } from './src/plan.js'; import { FIELD, START, LONG, STEPS, CENTRE, pose } from './src/clay.js';
+const js = FIELD.replace(/^\s*float (\w+)\(([^)]*)\) \{/gm, (_, f, a) => `function ${f}(${a.replace(/float /g, '')}) {`).replace(/float /g, 'let '), names = Object.keys(START).filter((k) => k != 'cut');
+export const field = new Function(...names, `const { abs, max, min, sqrt, sin } = Math, atan = Math.atan2; ${js}; return clay;`), at = (p) => field(...names.map((k) => p[k]));
+export function count(f, step, size = 1) { // Betti numbers of { f < 0 }, on a grid of blocks that wide
+  const R = [4.05, 3.65, 2.95].map((r) => r * Math.max(size, .02)), N = R.map((r) => Math.ceil(2 * r / step / size) + 2), [a, b, c] = N, g = new Uint8Array(a * b * c), id = (i, j, k) => i + a * (j + b * k); let full = 0;
+  for (let k = 1; k < c - 1; k++) for (let j = 1; j < b - 1; j++) for (let i = 1; i < a - 1; i++) if (f(CENTRE[0] + (i - a / 2 + .47) * step * size, CENTRE[1] + (j - b / 2 + .53) * step * size, CENTRE[2] + (k - c / 2 + .51) * step * size) < 0) { g[id(i, j, k)] = 1; full++; }
+  // V – E + F – C, each counted once: with the blocks that touch it
+  let chi = 0; for (let k = 1; k < c; k++) for (let j = 1; j < b; j++) for (let i = 1; i < a; i++) { const q = (x, y, z) => g[id(i - x, j - y, k - z)]; const [A, B, C, D, E, F, G, H] = [q(0, 0, 0), q(1, 0, 0), q(0, 1, 0), q(1, 1, 0), q(0, 0, 1), q(1, 0, 1), q(0, 1, 1), q(1, 1, 1)]; chi += (A | B | C | D | E | F | G | H) - (A | C | E | G) - (A | B | E | F) - (A | B | C | D) + (A | B) + (A | C) + (A | E) - A; }
+  const flood = (v, all) => { const seen = new Uint8Array(g.length), q = new Int32Array(g.length); let parts = 0; const near = []; for (let z = -1; z < 2; z++) for (let y = -1; y < 2; y++) for (let x = -1; x < 2; x++) if (all ? x || y || z : Math.abs(x) + Math.abs(y) + Math.abs(z) == 1) near.push([x, y, z]); for (let s = 0; s < g.length; s++) { if (g[s] != v || seen[s]) continue; parts++; let n = 1; q[0] = s; seen[s] = 1; for (let h = 0; h < n; h++) { const e = q[h], i = e % a, j = (e / a | 0) % b, k = e / a / b | 0; for (const [x, y, z] of near) { const I = i + x, J = j + y, K = k + z; if (I < 0 || J < 0 || K < 0 || I >= a || J >= b || K >= c) continue; const m = id(I, J, K); if (g[m] == v && !seen[m]) { seen[m] = 1; q[n++] = m; } } } } return parts; };
+  const b0 = flood(1, 1), b2 = flood(0, 0) - 1; return { b: [b0, b0 + b2 - chi, b2], volume: full * (step * size) ** 3 };
+}
+if (process.argv[1]?.endsWith('clay.test.mjs')) {
+  const [from = 0, to = LONG] = process.argv.slice(2).map(Number); let bad = 0, n = 0, last = null, leap = 0; const t0 = performance.now();
+  for (let t = from; t < to + 1e-6; t += .25) { const { p, i } = pose(t), thin = p.THICK < .06, r = count(at(p), thin ? .05 : .1, p.SIZE); n++; if (r.b.join() != '1,0,0') { bad++; console.log('BAD ', t.toFixed(2), STEPS[i][2], r.b.join()); } if (last && p.THICK > .1299 && i < 9) leap = Math.max(leap, Math.abs(r.volume - last)); last = r.volume; }
+  if (!from) { // the story begins with the house that you can walk in
+    const f = at(START), { BOX } = bing; let wrong = 0; for (let k = 0; k < 1e5; k++) { const q = [0, 1, 2].map((a) => BOX.lo[a] + Math.random() * (BOX.hi[a] - BOX.lo[a])), s = f(...q); if (Math.abs(s) > .02 && (s < 0) != blocks.some((b) => !b.m && q.every((x, a) => x > b.lo[a] && x < b.hi[a]))) wrong++; } if (wrong) bad++; console.log(wrong ? 'BAD ' : 'ok  ', 'it begins as the walls of the game', wrong); }
+  if (leap > 5) bad++; console.log(`${bad ? 'BAD ' : 'ok  '} ${n} moments from ${from} to ${to} s, each a ball (1,0,0); no leap in volume beyond ${leap.toFixed(1)} m³; ${((performance.now() - t0) / 1e3).toFixed(0)} s`); process.exitCode = bad ? 1 : 0;
+}

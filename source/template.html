@@ -4,12 +4,17 @@ canvas{width:100%;height:100%;display:block;touch-action:none}
 #r{position:fixed;left:50%;top:50%;width:26px;height:26px;margin:-13px;border-radius:50%;pointer-events:none;background:radial-gradient(#fffc 1.6px,#0000 2.4px)}
 #r.on{box-shadow:inset 0 0 0 1.5px #fff9}
 #r.full{background:radial-gradient(#fffc 1.6px,#0000 2.4px),conic-gradient(#fff calc(var(--k)*100%),#fff3 0);mask:radial-gradient(#000 3px,#0000 4px 10px,#000 11px)}
-#n{position:fixed;left:0;right:0;bottom:7vh;text-align:center;pointer-events:none;text-shadow:0 1px 6px #000}
+#n{position:fixed;left:0;right:0;bottom:7vh;text-align:center;pointer-events:none;text-shadow:0 0 3px #000,0 0 6px #000,0 1px 12px #000}
 #m{position:fixed;inset:0;display:grid;place-content:center;text-align:center;background:#0b0c0d99;cursor:pointer}
 #m[hidden]{display:none}
 h1{font-size:34px;font-weight:300;letter-spacing:.35em;margin:0 0 .5em .35em}
 table{margin:0 auto 1.4em;border-spacing:18px 3px;text-align:left}td:first-child{text-align:right;color:#aab3b9}
-#d{display:none;position:fixed;right:22px;bottom:22px;padding:12px 18px;font:inherit;color:inherit;background:#0b0c0daa;border:1px solid #fff5;border-radius:24px}
-.touch #d{display:block}.t,.touch .k{display:none}.touch .t{display:table}
-</style><canvas></canvas><div id=r></div><div id=n></div><button id=d>放下</button>
-<div id=m><h1>五塊</h1><table class=k><tr><td>W A S D<td>走動<tr><td>滑鼠<td>轉頭<tr><td>左鍵<td>拿起；按住蓄力，放開丟出<tr><td>右鍵或 E<td>放下<tr><td>滾輪<td>轉動手上的石塊<tr><td>R<td>全部歸位<tr><td>M<td>靜音</table><table class=t><tr><td>左側拖曳<td>走動<tr><td>右側拖曳<td>轉頭<tr><td>點一下<td>拿起、丟出<tr><td>按住<td>蓄力，放開丟出</table>點一下開始</div>
+button{padding:12px 18px;font:inherit;color:inherit;background:#0b0c0daa;border:1px solid #fff5;border-radius:24px;cursor:pointer}
+#d,#x,#c{display:none;position:fixed;right:22px;bottom:22px}
+#x,#c{top:22px;bottom:auto}#c{top:82px}.high #x,.high #c,.touch #d{display:block}.tale #x,.tale #c,.tale #d,.tale #r,.tale #n,#v{display:none}
+.tale #v{display:block}#v{position:fixed;left:50%;bottom:3vh;width:min(720px,92vw);transform:translateX(-50%);box-sizing:border-box;padding:12px 20px 14px;background:#0b0c0dcc;border-radius:18px}
+#v p{margin:0 0 6px;min-height:3.4em}#v b{display:block;font-size:19px;font-weight:500}#v input{width:100%;margin:4px 0 10px;accent-color:#d98a5b}#v div{display:flex;gap:8px;flex-wrap:wrap}#v button{padding:6px 14px}#q{margin-left:auto}
+#o{margin-top:18px}.t,.touch .k{display:none}.touch .t{display:table}
+</style><canvas></canvas><div id=r></div><div id=n></div><button id=d>放下</button><button id=x>剖開看（X）</button><button id=c>縮成一點（C）</button>
+<div id=v><p></p><input type=range min=0 step=any aria-label=時間><div><button id=l>上一步</button><button id=p>暫停</button><button id=f>下一步</button><button id=b>倒著放</button><button id=q>離開（C）</button></div></div>
+<div id=m><h1>五塊</h1><table class=k><tr><td>W A S D<td>走動<tr><td>滑鼠<td>轉頭<tr><td>左鍵<td>拿起；按住蓄力，放開丟出<tr><td>右鍵或 E<td>放下<tr><td>滾輪<td>轉動手上的石塊<tr><td>X<td>剖開看 3、4 樓<tr><td>C<td>看 3、4 樓縮成一點<tr><td>R<td>全部歸位<tr><td>M<td>靜音</table><table class=t><tr><td>左側拖曳<td>走動<tr><td>右側拖曳<td>轉頭<tr><td>點一下<td>拿起、丟出<tr><td>按住<td>蓄力，放開丟出</table><span id=s>準備中，第一次打開要等十幾秒</span><br><button id=o>看有兩個房間的房子縮成一點</button></div>

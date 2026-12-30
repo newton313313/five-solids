@@ -5,7 +5,7 @@
 import { hull, plato, add, sub, mul, dot, cross, unit, clamp, hypot, abs, max, min, sqrt, sin, cos } from './solids.js';
 import { S } from './settings.js';
 import { nearest } from './pet.js';
-import { blocks, windows, cells, outside } from './plan.js';
+import { blocks, gates, outside } from './plan.js';
 const R = Math.random, H = 1 / 240, NEAR = .004, SLOP = .0006;
 const qmul = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
 const qunit = (q) => { const l = hypot(...q); return q.map((x) => x / l); };
@@ -21,7 +21,7 @@ const still = (V, p) => { const h = hull(V), b = { h, p, q: [0, 0, 0, 1], v: [0,
 const WORLD = { p: [0, 0, 0], v: [0, 0, 0], w: [0, 0, 0], im: 0, ii: 0 };
 // the walls, ceilings and steps, each a solid that does not move
 export const HOUSE = blocks.map((b) => { const c = b.lo.map((x, k) => (x + b.hi[k]) / 2), V = b.foot.flatMap(([x, z]) => [b.y0, b.y1].map((y) => [x - c[0], y - c[1], z - c[2]])); return Object.assign(still(V, c), { lo: b.lo, hi: b.hi, box: b.foot.length == 4 && b.foot[0][1] == b.foot[1][1] }); });
-const PIPE = still([0, 1, 2, 3, 4, 5, 6, 7].flatMap((i) => [-1.4, 1.4].map((y) => [.022 * cos(i * Math.PI / 4), y, .022 * sin(i * Math.PI / 4)])), [S.pipe[0], 1.4, S.pipe[1]]);
+const PIPE = still([0, 1, 2, 3, 4, 5, 6, 7].flatMap((i) => [-2.8, 2.8].map((y) => [.022 * cos(i * Math.PI / 4), y, .022 * sin(i * Math.PI / 4)])), [S.pipe[0], 2.8, S.pipe[1]]);
 
 // which face of a is b furthest in front of
 function faces(a, b, near) {
@@ -101,7 +101,7 @@ export function world(pet) {
     let calm = !w.held;
     for (const b of B) {
       const s = hypot(...b.v), t = hypot(...b.w), slow = s < .03 && t < .12; b.v = mul(b.v, slow ? .97 : 1 - .05 * H); b.w = mul(b.w, slow ? .97 : 1 - .35 * H); if (t > 30) b.w = mul(b.w, 30 / t);
-      if (!b.out && outside(b.p)) { b.out = 1e-9; b.by = windows.filter((w) => !w.slit).sort((x, y) => hypot(...sub(x.c, b.p)) - hypot(...sub(y.c, b.p)))[0]; } // out of a window: somebody throws it back in
+      if (!b.out && outside(b.p)) { b.out = 1e-9; b.by = [...gates].sort((x, y) => hypot(...sub(x.c, b.p)) - hypot(...sub(y.c, b.p)))[0]; } // out of a window: somebody throws it back in
       if (b.out && (b.out += H) > 2.4) { const { c, s } = b.by, k = s >> 1, g = s & 1 ? 1 : -1; if (!B.some((o) => o != b && !o.out && hypot(...sub(o.p, c)) < .6)) { b.out = 0; b.p = [...c]; b.p[k] += g * .06; b.v = [0, 1.2, 0].map((x) => x + (R() - .5) * .3); b.v[k] = -g * (2.6 + R()); b.w = [0, 1, 2].map(() => R() * 6 - 3); b.q = level(b); } }
       place(b); if (!slow || b.out) calm = false;
     }
