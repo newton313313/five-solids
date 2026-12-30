@@ -4,6 +4,7 @@
 // ============================================================================
 import { hull, plato, add, sub, mul, dot, cross, unit, clamp, hypot, abs, max, min, sqrt, sin, cos } from './solids.js';
 import { S } from './settings.js';
+import { nearest } from './pet.js';
 const H = 1 / 240, NEAR = .004, SLOP = .0006;
 const { half: W, high: HI, back: ZB, front: ZF, pipe } = S.room, G = S.gap, DEEP = .3;
 const qmul = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
@@ -57,7 +58,11 @@ function walls(b, out) {
   if (open) for (const f of FRAME) touch(f, b, out);
   if (z < ZB + .6) touch(PIPE, b, out);
 }
-export function world() {
+// 礫燈 is three soft balls that share one speed; from above, or with its back to a wall, it stands firm
+function soft(o, b, out) {
+  for (const s of o.balls) { if (hypot(...sub(s.p, b.p)) > s.r + b.r + .06) continue; const [d, n, p] = nearest(b, s.p), e = d - s.r; if (e < NEAR + hypot(...sub(b.v, o.v)) * H) out.push({ a: n[1] > .6 || n[0] * o.p[0] < -.3 * abs(o.p[0]) && abs(o.p[0]) > W - .29 || n[2] > .3 && o.p[2] < ZB + .34 || n[2] < -.3 && o.p[2] > ZF - .32 ? { i: o.i, p: o.p, v: [o.v[0], 0, o.v[2]], w: o.w, im: 0, ii: 0 } : o, b, n, s: e, p }); }
+}
+export function world(pet) {
   const B = S.solids.map((o, i) => { const h = plato(i, o.r), m = h.vol * S.body.density; return { i, h, r: h.r, m, im: 1 / m, ii: 1 / (h.turn * S.body.density), p: [0, 0, 0], q: [0, 0, 0, 1], v: [0, 0, 0], w: [0, 0, 0], out: 0 }; });
   const w = { B, held: null, aim: null, still: 0, asleep: false, hits: [], wake() { w.asleep = false; w.still = 0; }, step, reset, level };
   let left = 0;
@@ -76,7 +81,7 @@ export function world() {
       } else b.v[1] -= S.body.gravity * H;
     }
     const C = [];
-    B.forEach((b, i) => { walls(b, C); for (let j = i + 1; j < B.length; j++) touch(b, B[j], C); });
+    B.forEach((b, i) => { walls(b, C); for (let j = i + 1; j < B.length; j++) touch(b, B[j], C); if (pet && !b.out) soft(pet, b, C); });
     for (const c of C) {
       const { a, b, n } = c; c.ra = sub(c.p, a.p); c.rb = sub(c.p, b.p); const t = unit(cross(n, abs(n[0]) < .7 ? [1, 0, 0] : [0, 1, 0])); c.t = [t, cross(n, t)]; c.f = [0, 0]; c.j = 0;
       c.mass = (d) => { const x = cross(c.ra, d), y = cross(c.rb, d); return 1 / (a.im + b.im + a.ii * dot(x, x) + b.ii * dot(y, y)); }; c.mn = c.mass(n); c.mt = c.t.map(c.mass);

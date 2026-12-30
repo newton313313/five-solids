@@ -20,6 +20,7 @@ uniform vec4 J;                 // shift in the pixel x, y; number of this pictu
 #define HI R.y
 #define ZB R.z
 #define ZF R.w
+float one(float id) { return id > 191. && id < 250. ? 192. : id; } // all of 礫燈 is one thing
 vec3 dir(vec2 c) { return normalize(B * vec3((c / V.xy * 2. - 1.) / V.zw, 1)); }
 `;
 const SOLIDS = /*glsl*/`
@@ -47,8 +48,14 @@ float solid(int i, vec3 o, vec3 d, out int k) {
   return n > 0. ? n : 1e9;
 }
 float pipe(vec3 o, vec3 d, float r) { vec2 c = o.xz - vec2(PX, ZB + .055), e = d.xz; float a = dot(e, e), b = dot(c, e), q = b * b - a * (dot(c, c) - r * r); if (q < 0.) return 1e9; float t = (-b - sqrt(q)) / a; return t > 0. ? t : 1e9; }
+// 礫燈: tapered rods, melted together
+uniform vec4 Q[48]; uniform vec4 C;  // the rods, end by end; a ball round them all
+float seg(vec3 p, int i, out float h, out vec3 o) { vec4 a = Q[2 * i], b = Q[2 * i + 1]; vec3 e = b.xyz - a.xyz; o = p - a.xyz; h = clamp(dot(o, e) / dot(e, e), 0., 1.); o -= e * h; return length(o) - mix(a.w, b.w, h); }
+// how near a ray comes to a rod: exact for a rod of even thickness, and needs no steps
+float miss(vec3 o, vec3 d, int i, float far) { vec4 a = Q[2 * i], b = Q[2 * i + 1]; vec3 e = b.xyz - a.xyz, w = o - a.xyz; float B = dot(d, e), c = dot(e, e), D = dot(d, w), F = dot(e, w), h = clamp((F - B * D) / max(c - B * B, 1e-9), 0., 1.), t = clamp(B * h - D, 0., far); h = clamp((F + t * B) / c, 0., 1.); return length(w + d * t - e * h) - mix(a.w, b.w, h); }
+bool ball(vec3 o, vec3 d, out float t0, out float t1) { vec3 c = o - C.xyz; float b = dot(c, d), q = b * b - dot(c, c) + C.w * C.w; if (q < 0.) return false; q = sqrt(q); t0 = max(-b - q, 0.); t1 = -b + q; return t1 > 0.; }
 // is anything between o and o + d * t?
-bool hidden(vec3 o, vec3 d, float t) { int k; for (int i = 0; i < 5; i++) if (solid(i, o, d, k) < t) return true; return false; }
+bool hidden(vec3 o, vec3 d, float t) { int k; for (int i = 0; i < 5; i++) if (solid(i, o, d, k) < t) return true; float a, b; if (ball(o, d, a, b) && a < t) for (int i = 0; i < 18; i++) if (miss(o, d, i, t) < -.0015) return true; return false; }
 `;
 export const LOOK = HEAD + SOLIDS + /*glsl*/`
 layout(location = 0) out vec4 o0; // the true way the surface looks; how damp
@@ -81,6 +88,50 @@ float rough(vec2 c, vec3 u, vec3 v, float ground, inout vec3 n) {
   for (int i = 0; i < 3; i++) { float t = 0., x = height(c + vec2(i == 1, i == 2) * .0015, t, ground); if (i == 0) { h = x; t0 = t; } else s += (x - h) * (i == 1 ? u : v); }
   n = normalize(n - clamp(s * .001 / .0015, -.8, .8)); return max(t0, .12);
 }
+uniform mat3 CH; uniform vec3 CX; uniform vec4 CM; uniform vec3 CC[5]; // its head: side, up, forward; its side; fin, lids, lamps, pupils; colours: back, belly, fin, iris, lamp
+int rod[24], rods = 0, part, stuff; // what is near this ray; the nearest rod; 0 skin, 1 fin, 2 eye, 3 feeler, 4 lamp
+float melt(float a, float b, float k) { float h = max(k - abs(a - b), 0.) / k; return min(a, b) - h * h * k * .25; }
+float along(int i, float h) { return i == 0 ? h * .165 - .165 : i == 1 ? h * .15 : i == 2 ? .15 + h * .2 : i == 4 ? -.165 - h * .135 : -.30 - h * .11; } // place on the back, metres
+vec3 eyeball(float s) { return Q[6].xyz + CH * vec3(s * .051, .022, .046); }
+float above(int i, vec3 o) { return i == 2 ? .55 * o.y - .85 * dot(o, vec3(CX.z, 0, -CX.x)) : o.y; } // the neck stands up, so its back is behind
+float shape(vec3 p) {
+  float d = 1e9, f = 1e9, l = 1e9, m = 1e9, e, h; vec3 o; part = 0; stuff = 0;
+  for (int j = 0; j < rods; j++) { int i = rod[j]; e = seg(p, i, h, o); if (i > 21) l = min(l, e); else if (i > 17) { if (e < f) { f = e; stuff = 3; } } else {
+    if (e < m) { m = e; part = i; } d = melt(d, e, i < 3 ? .08 : i == 3 ? .045 : i < 6 ? .06 : i % 2 == 0 ? .05 : .02);
+    if (i < 2) { float s = along(i, h), r = length(o) - e, y = (.026 + .075 * CM.x * (.45 + .55 * abs(cos(s * 38.)))) * smoothstep(.16, .07, s) * smoothstep(-.175, -.09, s); float g = max(abs(dot(o, CX)) - .0035 - .004 * smoothstep(.05, .0, e), e - y * smoothstep(.30, .85, above(i, o) / length(o))); if (g < f) { f = g; stuff = 1; } } } }
+  if (f > d) stuff = 0; d = melt(d, f, .012);
+  for (float s = -1.; s < 2.; s += 2.) { e = length(p - eyeball(s)) - .040; if (e < d) { d = e; stuff = 2; } }
+  if (l < d) { d = l; stuff = 4; } return d;
+}
+float pet(vec3 o, vec3 d, float far) {
+  float a, b; if (!ball(o, d, a, b) || a > far) return 1e9; for (int i = 0; i < 24; i++) if (miss(o, d, i, 99.) < (i < 6 ? .09 : .055)) rod[rods++] = i; if (rods == 0) return 1e9;
+  b = min(b, far); for (int i = 0; i < 90 && a < b; i++) { float s = shape(o + d * a); if (s < .0003 + .0003 * a) return a; a += s * .8; } return 1e9;
+}
+// its skin at p; n: tilted by the grain. below 0 in gloss: it shines by itself
+vec3 skin(vec3 p, vec3 d, inout vec3 n, out float gloss) {
+  float h; vec3 o, l = (p - Q[6].xyz) * CH, c; seg(p, part, h, o); gloss = .06; int m = stuff; vec3 F = vec3(CX.z, 0, -CX.x), z = p - Q[1].xyz; float s = dot(z, F), a = atan(dot(z, CX), z.y), edge = 1. - abs(dot(n, d));
+  if (m == 4) { gloss = -1.; return CC[4] * CM.z * mix(2.2, .8, edge * edge); }
+  if (m == 2) {
+    float k = l.x < 0. ? -1. : 1.; vec3 e = (p - eyeball(k)) * CH / .040, x = normalize(vec3(k * .62, .08, .78)); float r = length(e - x), t = atan(e.y - x.y, e.z - x.z), lid = mix(1.15, -.62, CM.y), y = e.y + .16 * e.z * e.z;
+    if (y < lid && y > -1.05 + .30 * CM.y) { gloss = .9; float u = CM.w * .95; c = CC[3] * (.35 + .65 * smoothstep(u, 1., r)) * (.75 + .5 * noise(vec2(t * 9., r * 3.))); c = mix(c, vec3(.004, .006, .008), smoothstep(u + .06, u - .02, r)); c *= smoothstep(1.16, .98, r) * .97 + .03; vec3 b = normalize(-d + B[1] * .55 - B[0] * .45); return mix(c, vec3(1.2), smoothstep(.972, .982, dot(n, b)) + .5 * smoothstep(.990, .996, dot(n, normalize(-d - B[1] * .4 + B[0] * .3)))); }
+    c = CC[0] * mix(1.5, .35, smoothstep(.10, .0, abs(y - lid))); return c;
+  }
+  if (m == 3) return CC[0] * mix(1.5, .35, smoothstep(.09, .22, l.y));
+  float grain, w = smoothstep(.0, .13, dot(z, F) * .6 + z.y - .13), up = dot(n, normalize(mix(vec3(0, 1, 0), vec3(0, .5, 0) - F * .85, w))); vec2 q = part < 6 && part != 3 ? vec2(dot(z, CX) + .7 * s, z.y - .6 * s) : part == 3 ? vec2(l.x + .6 * l.z, l.y - .5 * l.z) : vec2(a * .03, h * .12 + float(part)); grain = fbm(q * 90.); 
+  if (m == 1) { float y = length(o) - mix(Q[2 * part].w, Q[2 * part + 1].w, h), r = abs(cos(along(part, h) * 38.)); c = mix(CC[0], CC[2], smoothstep(.0, .035, y)) * (.65 + .5 * smoothstep(.15, .6, r)); return c * (1. + .5 * smoothstep(.04, .07, y)); }
+  if (part == 2 || part == 3) up = mix(up, l.y / .09 + .55 - 5. * max(l.z - .03, 0.), smoothstep(-.085, .03, l.z)); if (part > 5) up = part % 2 == 0 ? mix(up, .5, smoothstep(.1, .7, h)) : .5;
+  float t = smoothstep(-.42, .22, up + .5 * (fbm(q * 14. + 3.) - .5)); c = mix(CC[1], CC[0], t); c *= .72 + .56 * grain; c = mix(c, CC[0] * 3.2, .30 * smoothstep(.55, .75, fbm(q * 26. + 9.)) * t);
+  if (part < 6 && part != 3) { // freckles where a sunflower has its seeds: n at an angle of n · 137.5°, at a distance of √n
+    vec2 z = vec2((abs(a) - .98) * .16, s + .02); float k = 9.; for (float i = 1.; i < 60.; i++) { vec2 v = .0125 * sqrt(i) * vec2(cos(i * 2.39996), sin(i * 2.39996)); k = min(k, length(z - v) / (.0052 - .00005 * i)); }
+    c = mix(c, CC[2] * 1.15, smoothstep(1.15, .8, k)); if (k < .62) { gloss = -1.; return CC[4] * CM.z * .30; }
+  }
+  if (part == 3 && m == 0) { // nose and mouth
+    float w = abs(l.x), y = -.036 - .010 * cos(w * 95.); c *= 1. - .85 * smoothstep(.0030, .0012, abs(l.y - y)) * step(w, .026) * step(.06, l.z); c *= 1. - .85 * smoothstep(.0058, .0036, length(vec2(w - .013, (l.y + .006) * 1.4))) * step(.09, l.z); c = mix(c, CC[2], .35 * smoothstep(.024, .008, length(vec2(w - .062, l.y + .022))) * step(.03, l.z));
+  }
+  if (part > 5) c *= mix(1., .45, part % 2 == 1 ? smoothstep(.55, .95, h) : 0.);
+  vec3 g = normalize(vec3(fbm(q * 90. + vec2(.13, 0)), fbm(q * 90. + vec2(0, .13)), 0) - vec3(grain, grain, 0) + vec3(0, 0, .35)); vec3 x = normalize(cross(n, vec3(.3, 1, .2))); n = normalize(n * g.z - x * g.x * .8 - cross(n, x) * g.y * .8);
+  return c * (1. + .9 * edge * edge * edge); // down on the skin catches light at the edge
+}
 void main() {
   vec3 d = dir(gl_FragCoord.xy + J.xy), n; int id = 0, k; float t = 1e9, gloss = .06;
   for (int i = 0; i < 5; i++) { float s = solid(i, E, d, k); if (s < t) { t = s; id = 32 * (i + 1) + k - AT[i]; } }
@@ -89,12 +140,16 @@ void main() {
   if (s < t) { t = s; n = s == a.x ? vec3(-sign(d.x), 0., 0.) : s == a.y ? vec3(0., -sign(d.y), 0.) : vec3(0., 0., -sign(d.z)); id = s == a.x ? d.x < 0. ? 1 : 2 : s == a.y ? d.y < 0. ? 3 : 4 : 5; }
   s = pipe(E, d, .021); { float y = E.y + d.y * s; y = min(abs(y - .42), min(abs(y - 1.75), abs(y - 3.1))); if (y < .1) { float r = pipe(E, d, .028), z = E.y + d.y * r; if (min(abs(z - .42), min(abs(z - 1.75), abs(z - 3.1))) < .016) s = r; } }
   if (s < t) { t = s; id = 6; }
+  s = pet(E, d, t); if (s < t) { t = s; id = 192; }
   vec3 p = E + d * t, c = vec3(0); float ao = 1.;
   if (id == 1 && max(abs(p.y - G.x) - G.z, abs(p.z - G.y) - G.w) < 0.) { // into the window: its cheeks, or the sky
     vec2 e = (sign(d.yz) * G.zw + G.xy - p.yz) / d.yz; float c = min(e.x, e.y), x = c * -d.x;
     o0 = vec4(0); o1 = vec4(0, t, 250, 0); o2 = vec4(x < .3 ? vec3(.30, .34, .38) * 2.2 * (.4 + x / .3) : L[0].rgb, 0); return;
   }
-  if (id == 6) {
+  if (id == 192) {
+    vec2 e = vec2(1, -1) * .0008; n = normalize(e.xyy * shape(p + e.xyy) + e.yyx * shape(p + e.yyx) + e.yxy * shape(p + e.yxy) + e.xxx * shape(p + e.xxx)); shape(p); c = skin(p, d, n, gloss); id += part;
+    if (gloss < 0.) { o0 = vec4(0); o1 = vec4(0, t, 251, 0); o2 = vec4(c, 0); return; }
+  } else if (id == 6) {
     n = normalize(vec3(p.x - PX, 0, p.z - ZB - .055)); float r = fbm(p.xy * 22. + p.z * 30. + 3.), k = smoothstep(.35, .6, r);
     c = mix(vec3(.085, .080, .076), mix(vec3(.20, .072, .026), vec3(.075, .032, .018), fbm(p.xy * 90.)), k); n = normalize(n + (vec3(r, noise(p.yy * 300.), noise(p.xy * 210.)) - .5) * .5 * k);
   } else {
@@ -125,6 +180,7 @@ uniform highp sampler2D T0, T1, T2; // what LOOK saw
 layout(location = 0) out vec4 o0; // light that is not the sun's; the sun, not hidden
 layout(location = 1) out vec4 o1; // dust in the air; distance; which face
 layout(location = 2) out vec4 o2; // colour; how the sun meets the surface
+uniform vec4 LA[2]; uniform vec3 LC; // its lamps: place, strength; colour
 // even numbers for this pixel and this picture
 float seed; float rnd() { seed += 1.; return fract(hash(vec3(gl_FragCoord.xy, seed)) + J.z * .61803399); }
 // how much of the sun's disc is seen from q through the window
@@ -139,8 +195,8 @@ void main() {
   ivec2 at = ivec2(gl_FragCoord.xy); vec4 a0 = texelFetch(T0, at, 0), a1 = texelFetch(T1, at, 0), a2 = texelFetch(T2, at, 0); int id = int(a1.z); float t = a1.y, gloss = a0.w, ao = a2.w;
   if (id > 249) { o0 = a0; o1 = a1; o2 = a2; return; }
   seed = 0.; vec3 d = dir(gl_FragCoord.xy + J.xy), p = E + d * t, q = a0.xyz, alb = a2.rgb, g;
-  if (id < 6) g = id == 1 ? vec3(1, 0, 0) : id == 2 ? vec3(-1, 0, 0) : id == 3 ? vec3(0, 1, 0) : id == 4 ? vec3(0, -1, 0) : vec3(0, 0, d.z < 0. ? 1 : -1); else if (id == 6) g = normalize(vec3(p.x - PX, 0, p.z - ZB - .055)); else { int i = id / 32 - 1; g = X[i] * P[AT[i] + id % 32].xyz; }
-  p += g * .0006;
+  if (id < 6) g = id == 1 ? vec3(1, 0, 0) : id == 2 ? vec3(-1, 0, 0) : id == 3 ? vec3(0, 1, 0) : id == 4 ? vec3(0, -1, 0) : vec3(0, 0, d.z < 0. ? 1 : -1); else if (id == 6) g = normalize(vec3(p.x - PX, 0, p.z - ZB - .055)); else if (id > 191) g = q; else { int i = id / 32 - 1; g = X[i] * P[AT[i] + id % 32].xyz; }
+  p += g * (id > 191 ? .002 : .0006);
   // light that is not the sun's, first as if nothing were in its way, for the flat face and for its true shape
   float area = 4. * G.z * G.w, sk = 0., sq = 0., un = 0., uq = 0.;
   for (int i = 0; i < 4; i++) { vec3 l = vec3(-W, G.xy + (vec2(i & 1, i >> 1) - .5) * G.zw) - p; float r = dot(l, l), c = max(-l.x, 0.) / (r * r) * area / 4.; sk += c * max(dot(g, l), 0.); sq += c * max(dot(q, l), 0.); }
@@ -157,8 +213,10 @@ void main() {
   if (sun > 0.) { vis = 0.; for (float i = 0.; i < N + 1.; i++) { float r = sqrt(rnd()) * L[0].w, f = rnd() * 6.2832; vis += float(!hidden(p, normalize(K + x * r * cos(f) + y * r * sin(f)), 99.)); } vis /= N + 1.; }
   // damp concrete mirrors the window a little when seen flat on
   float amb = L[1].x, up = (sq * L[1].y + uq * L[1].z + amb) / (sk * L[1].y + un * L[1].z + amb); vec3 r = reflect(d, normalize(mix(g, q, .35)));
-  if (gloss > .1 && r.x < 0.) { vec2 h = abs(p.yz + r.yz * (-W - p.x) / r.x - G.xy) - G.zw; float s = smoothstep(.5, -.25, max(h.x, h.y)); alb += alb * s * (gloss - .06) * (.3 + 6. * pow(1. - max(dot(-d, g), 0.), 4.)) * 3.; }
+  if (gloss > .1 && r.x < 0.) { vec2 h = abs(p.yz + r.yz * (-W - p.x) / r.x - G.xy) - G.zw; float s = smoothstep(.5, -.25, max(h.x, h.y)); if (gloss > .5) alb += .22 * smoothstep(.04, -.02, max(h.x, h.y)); else alb += alb * s * (gloss - .06) * (.3 + 6. * pow(1. - max(dot(-d, g), 0.), 4.)) * 3.; }
   o0 = vec4((L[0].rgb * sk * hs / N + UC * un * hu / N) * ao + L[1].w * L[2].rgb * ha / N * ao, vis);
+  { // one of its two lamps
+    vec4 a = LA[rnd() < .5 ? 0 : 1]; vec3 l = a.xyz - p; float r = length(l), c = max(dot(q, l) / r, 0.) * a.w * 2. / max(r * r, .004) * smoothstep(2.6, 1.2, r); if (c > 1e-4 && !hidden(p, l / r, r - .02)) o0.rgb += LC * min(c, 4.) / up; }
   // dust, where the sun gets to: only the stretch of the ray that can be inside the beam
   float t0 = 0., t1 = t, air = 0.; for (int i = 0; i < 2; i++) { int m = i + 1; float a = E[m] - K[m] * (E.x + W) / K.x - G[i], b = d[m] - K[m] * d.x / K.x, h = G[i + 2] + .2, u = (-h - a) / b, v = (h - a) / b; t0 = max(t0, min(u, v)); t1 = min(t1, max(u, v)); }
   if (t1 > t0) { for (float i = 0.; i < 3.; i++) { vec3 z = E + d * mix(t0, t1, (i + rnd()) / 3.); float b = window(z); if (b > 0. && !hidden(z, K, 99.)) air += b * (.55 + .9 * fbm(z.xy * 1.6 + z.z * 1.1)); } air *= (t1 - t0) / 3.; }
@@ -168,10 +226,11 @@ export const BACK = /*glsl*/`
 uniform highp sampler2D T0, T1, T2, H0, H1; // this picture, the last one
 uniform vec3 EP; uniform mat3 BP; uniform vec4 VP;  // the last eye
 uniform vec4 O[5], OP[5]; uniform mat3 X[5], XP[5]; // the solids now and then
+uniform vec4 Q[48], QP[48];                         // the rods of 礫燈
 uniform float N;                                    // how many pictures to remember
 // where what is seen at c, t away, was in the last picture
 vec2 was(vec2 c, float t, int id, out float far) {
-  vec3 p = E + dir(c) * t; if (id > 31 && id < 250) { int i = id / 32 - 1; p = XP[i] * ((p - O[i].xyz) * X[i]) + OP[i].xyz; }
+  vec3 p = E + dir(c) * t; if (id > 191 && id < 250) { int i = 2 * (id - 192); vec3 a = Q[i].xyz, e = Q[i + 1].xyz - a; float h = clamp(dot(p - a, e) / dot(e, e), 0., 1.); p += mix(QP[i].xyz - a, QP[i + 1].xyz - Q[i + 1].xyz, h); } else if (id > 31 && id < 250) { int i = id / 32 - 1; p = XP[i] * ((p - O[i].xyz) * X[i]) + OP[i].xyz; }
   vec3 q = (p - EP) * BP; far = length(p - EP); return q.z < .02 ? vec2(-9) : (q.xy / q.z * VP.zw * .5 + .5) * V.xy;
 }
 `;
@@ -180,7 +239,7 @@ layout(location = 0) out vec4 o0; layout(location = 1) out vec4 o1;
 void main() {
   ivec2 c = ivec2(gl_FragCoord.xy); vec4 a = texelFetch(T0, c, 0), b = texelFetch(T1, c, 0); float far; vec2 q = was(gl_FragCoord.xy + J.xy, b.y, int(b.z), far) - .5, f = fract(q); ivec2 i = ivec2(floor(q));
   vec4 h = vec4(0), g = vec4(0); float w = 0.;
-  for (int k = 0; k < 4; k++) { ivec2 e = ivec2(k & 1, k >> 1), z = i + e; if (z.x < 0 || z.y < 0 || z.x >= int(V.x) || z.y >= int(V.y)) continue; vec4 m = texelFetch(H1, z, 0); if (m.z != b.z || abs(m.y - far) > .02 + .04 * far) continue; vec2 r = mix(1. - f, f, vec2(e)); float s = r.x * r.y + 1e-4; w += s; h += s * texelFetch(H0, z, 0); g += s * m; }
+  for (int k = 0; k < 4; k++) { ivec2 e = ivec2(k & 1, k >> 1), z = i + e; if (z.x < 0 || z.y < 0 || z.x >= int(V.x) || z.y >= int(V.y)) continue; vec4 m = texelFetch(H1, z, 0); if (one(m.z) != one(b.z) || abs(m.y - far) > .02 + .04 * far) continue; vec2 r = mix(1. - f, f, vec2(e)); float s = r.x * r.y + 1e-4; w += s; h += s * texelFetch(H0, z, 0); g += s * m; }
   float n = 1.; if (w > .02) { h /= w; g /= w; n = min(g.w + 1., N); a = mix(h, a, 1. / n); b.x = mix(g.x, b.x, 1. / n); }
   o0 = a; o1 = vec4(b.xyz, n);
 }`;
@@ -191,7 +250,7 @@ void main() {
   ivec2 c = ivec2(gl_FragCoord.xy), z = ivec2(V.xy) - 1; vec4 a = texelFetch(T0, c, 0), b = texelFetch(T1, c, 0), m = texelFetch(T2, c, 0);
   if (b.z > 249.) { o = vec4(m.rgb, 1); return; }
   float w = 1., air = b.x, wa = 1., r = V.y * mix(.022, .0, smoothstep(0., 90., b.w)) / sqrt(max(b.y, .3)), f = (hash(gl_FragCoord.xy) + fract(J.z * .618)) * 6.2832; float s0 = a.w, ws = 1.;
-  if (r > .7) for (float i = 1.; i < 15.; i++) { float u = sqrt(i / 14.) * r, h = i * 2.39996 + f; ivec2 e = clamp(c + ivec2(vec2(cos(h), sin(h)) * u), ivec2(0), z); vec4 g = texelFetch(T1, e, 0); if (g.z > 249.) continue; float k = exp(-3. * i / 14.); air += g.x * k; wa += k; if (g.z != b.z) continue; vec4 q = texelFetch(T0, e, 0); a.rgb += q.rgb * k; w += k; k *= exp(-2. * abs(q.w - s0)) * smoothstep(.55, .1, i / 14.); a.w += q.w * k; ws += k; }
+  if (r > .7) for (float i = 1.; i < 15.; i++) { float u = sqrt(i / 14.) * r, h = i * 2.39996 + f; ivec2 e = clamp(c + ivec2(vec2(cos(h), sin(h)) * u), ivec2(0), z); vec4 g = texelFetch(T1, e, 0); if (g.z > 249.) continue; float k = exp(-3. * i / 14.); air += g.x * k; wa += k; if (one(g.z) != one(b.z)) continue; vec4 q = texelFetch(T0, e, 0); a.rgb += q.rgb * k; w += k; k *= exp(-2. * abs(q.w - s0)) * smoothstep(.55, .1, i / 14.); a.w += q.w * k; ws += k; }
   a.rgb /= w; a.w /= ws; air /= wa;
   o = vec4(min(m.rgb / 3.1416 * (a.rgb + SC * a.w * m.a) + m.rgb * vec3(.0045, .0052, .0060) * DARK + AC * air, 40.), 1);
 }`;

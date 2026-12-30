@@ -25,4 +25,12 @@ export function knock(v, m, side, far) {
   if (k > .35) burst('highpass', 3200, .5, .22 * k, .12, g); // grit
 }
 export const step = () => { if (ac) { const g = node(GainNode, { gain: .10 }, out, wet); burst('lowpass', rr(220, 320), 1, .9, .06, g); burst('bandpass', rr(1400, 2200), .7, .25, .04, g); } };
+// 礫燈: small feet, and a voice like a wet finger on a glass
+export function voice(what, side, far) {
+  if (!ac) return; const p = node(StereoPannerNode, { pan: side * .7 }, out, wet), g = node(GainNode, { gain: 1 / (1 + far * .5) }, p), t = ac.currentTime;
+  if (what == 'foot' || what == 'pat') { const k = what == 'pat' ? 3 : 1; burst('lowpass', rr(500, 800), 1, .035 * k, .03, g); burst('bandpass', rr(2200, 3200), 2, .012 * k, .02, g); return; }
+  const sing = (at, a, b, long, vol) => { const e = node(GainNode, { gain: 0 }, g), o = node(OscillatorNode, { type: 'sine', frequency: a }, e), q = node(OscillatorNode, { type: 'triangle', frequency: a * 2.01 }, node(GainNode, { gain: .18 }, e)); e.gain.setValueAtTime(0, t + at); e.gain.linearRampToValueAtTime(vol, t + at + .02); e.gain.exponentialRampToValueAtTime(1e-4, t + at + long); for (const [x, m] of [[o, 1], [q, 2.01]]) { x.frequency.setValueAtTime(a * m, t + at); x.frequency.exponentialRampToValueAtTime(b * m, t + at + long * .8); x.start(t + at); x.stop(t + at + long + .02); } }, f = rr(.94, 1.06);
+  if (what == 'eh') sing(0, 620 * f, 1240 * f, .16, .10); if (what == 'oh') { sing(0, 900 * f, 420 * f, .28, .13); burst('lowpass', 300, 1, .5, .10, g); } if (what == 'mm') { sing(0, 520 * f, 610 * f, .18, .06); sing(.2, 610 * f, 560 * f, .22, .05); }
+  if (what == 'purr') { for (let i = 0; i < 26; i++) sing(i * .062, 150 * f, 118 * f, .06, .09 * Math.sin(Math.PI * (i + .5) / 26)); sing(.1, 560 * f, 760 * f, .5, .05); }
+}
 export const whoosh = (v) => { if (ac) burst('bandpass', 300 + 60 * v, .8, .012 * v, .22, out); };

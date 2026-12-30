@@ -18,6 +18,11 @@ export const S = {
     from: [-1, 1.06, .46], soft: .042, sun: 2.6, sky: 5.5, fall: 15, walls: .062, dark: 1, air: .024,
     sunColour: [.88, .94, 1.02], skyColour: [.80, .92, 1.04], fallColour: [.80, .92, 1.02], wallColour: [.86, .95, 1.02], airColour: [.80, .93, 1.06],
   },
+  pet: {                                                             // 礫燈
+    name: '礫燈', at: [.38, 1.30], yaw: 2.75, mass: 22, walk: .55, trot: 1.05, turn: 4.2, step: .13, reach: 2.2, sleepy: 45,
+    wits: .8,                                                        // how often it gets out of the way of what flies at it
+    back: [.022, .105, .115], belly: [.56, .36, .22], fin: [.78, .30, .05], iris: [.62, .27, .04], lamp: [1.0, .52, .16], shine: 3.6, light: .020,
+  },
   concrete: [.300, .300, .292],
   lighter: 1.45,                                                     // the solids against the room, so that they can be told from it
   print: { exposure: 2.3, grain: .040, corners: .75, glow: .085, colour: .92 },
